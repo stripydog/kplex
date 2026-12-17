@@ -1,0 +1,1411 @@
+#!/usr/bin/env python3
+"""Functional tests for kplex.  See README.md in this directory."""
+
+import atexit
+import errno
+import os
+import random
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tty
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KPLEX = os.path.abspath(os.environ.get('KPLEX', os.path.join(HERE, '..', 'kplex')))
+VALGRIND = None if os.environ.get('KPLEX_NO_VALGRIND') else shutil.which('valgrind')
+VALGRIND_OPTS = ['--quiet', '--leak-check=full', '--error-exitcode=99']
+VALGRIND_VERSION = ''
+
+
+def _old_valgrind_suppressions():
+    """Valgrind < 3.9 misreads newer system libraries; ignore errors in them"""
+    kinds = ['Cond'] + ['%s%d' % (k, n) for k in ('Value', 'Addr')
+                        for n in (1, 2, 4, 8)]
+    params = ['mmap2(start)', 'mmap2(length)', 'mmap2(offset)', 'mmap(start)',
+              'mmap(length)', 'mmap(offset)', 'openat(filename)',
+              'open(filename)', 'set_tls(addr)']
+    entries = []
+    for obj in ('/lib/*', '/usr/lib/*'):
+        entries += ['{\n sys\n Memcheck:%s\n obj:%s\n}' % (k, obj) for k in kinds]
+        entries += ['{\n sys\n Memcheck:Param\n %s\n obj:%s\n}' % (p, obj)
+                    for p in params]
+    fd, path = tempfile.mkstemp(prefix='kplex-vg', suffix='.supp')
+    with os.fdopen(fd, 'w') as f:
+        f.write('\n'.join(entries) + '\n')
+    atexit.register(os.remove, path)
+    return path
+
+
+if VALGRIND:
+    VALGRIND_VERSION = subprocess.run([VALGRIND, '--version'], capture_output=True,
+                                      text=True).stdout.strip()
+    _m = re.search(r'(\d+)\.(\d+)', VALGRIND_VERSION)
+    if _m and (int(_m.group(1)), int(_m.group(2))) >= (3, 9):
+        VALGRIND_OPTS += ['--show-leak-kinds=definite',
+                          '--errors-for-leak-kinds=definite']
+    else:
+        VALGRIND_OPTS += ['--show-possibly-lost=no',
+                          '--suppressions=' + _old_valgrind_suppressions()]
+SLOW = 15 if VALGRIND else 1
+TIMEOUT = 5 * SLOW
+# How long to wait to be sure unwanted data hasn't arrived
+QUIET = 0.5 * SLOW
+
+
+def checksum(body):
+    c = 0
+    for ch in body:
+        c ^= ord(ch)
+    return '%02X' % c
+
+
+def sentence(body, start='$'):
+    return '%s%s*%s' % (start, body, checksum(body))
+
+
+def tagblock(body):
+    return '\\%s*%s\\' % (body, checksum(body))
+
+
+PROBE_PREFIX = '$PKPLX,probe,'
+
+
+def probe(n):
+    return sentence('PKPLX,probe,%d' % n)
+
+
+TAG_RE = re.compile(r'^\\(?P<body>[^*\\]*)\*(?P<cs>[0-9A-F]{2})\\(?P<sen>[$!].*)$')
+
+
+def is_probe(line):
+    """Sync probe, with or without a TAG block in front"""
+    m = TAG_RE.match(line)
+    return (m.group('sen') if m else line).startswith(PROBE_PREFIX)
+
+
+GGA = sentence('GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')
+GLL = sentence('GPGLL,4916.45,N,12311.12,W,225444,A')
+RMC = sentence('GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W')
+DBT = sentence('SDDBT,0036.8,f,0011.2,M,0006.1,F')
+MWV = sentence('IIMWV,045.0,R,12.6,N,A')
+VDM = sentence('AIVDM,1,1,,A,13aEOK?P00PD2wVMdLDRhgvL289?,0', start='!')
+GSV = sentence('GLGSV,1,1,04,65,45,123,40,66,30,200,35,,,,,,,,')
+PGRMZ = sentence('PGRMZ,246,f,3')
+PAYLOAD = [GGA, GLL, RMC, DBT, MWV, VDM, GSV, PGRMZ]
+
+# TAG block examples from the NMEA-0183 v4 reference (corrected checksums)
+TAG_S_C = tagblock('s:GP0001,c:1700000000')
+TAG_G = tagblock('g:1-2-1234')
+TAG_S_C_AI = tagblock('s:AI0001,c:1700000000')
+AIVDM_2_1 = sentence(
+    'AIVDM,2,1,3,A,55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216L961O5Gf0NSQEp6ClRp8,0',
+    start='!')
+AIVDM_2_2 = sentence('AIVDM,2,2,3,A,88888888880,2', start='!')
+
+
+def _run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def _parse_ip():
+    ifs = {}
+    for line in _run(['ip', '-o', 'link', 'show']).splitlines():
+        m = re.match(r'\d+:\s+([^:@\s]+)[^:]*:\s+<([^>]*)>', line)
+        if m:
+            ifs[m.group(1)] = {'flags': set(m.group(2).split(',')), 'addrs': []}
+    for line in _run(['ip', '-o', '-4', 'addr', 'show']).splitlines():
+        m = re.match(r'\d+:\s+(\S+)\s+inet (\d+\.\d+\.\d+\.\d+)/\d+'
+                     r'(?: brd (\d+\.\d+\.\d+\.\d+))?', line)
+        if m and m.group(1) in ifs:
+            ifs[m.group(1)]['addrs'].append((m.group(2), m.group(3)))
+    return ifs
+
+
+def _parse_ifconfig():
+    ifs = {}
+    cur = None
+    for line in _run(['ifconfig']).splitlines():
+        m = re.match(r'^(\S+?):? .*?flags=\S*<([^>]*)>', line)
+        if m:
+            cur = ifs[m.group(1)] = {'flags': set(m.group(2).split(',')),
+                                     'addrs': []}
+            continue
+        m = re.match(r'^(\S+?):?\s+Link encap', line)   # old net-tools
+        if m:
+            cur = ifs[m.group(1)] = {'flags': set(), 'addrs': []}
+            continue
+        if cur is None:
+            continue
+        m = re.match(r'^\s+((?:[A-Z]+ )+)\s*MTU', line)  # old net-tools flags
+        if m:
+            cur['flags'] |= set(m.group(1).split())
+        m = re.search(r'inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)'
+                      r'(?:.*?(?:broadcast|Bcast:)\s*(\d+\.\d+\.\d+\.\d+))?', line)
+        if m:
+            cur['addrs'].append((m.group(1), m.group(2)))
+    return ifs
+
+
+def interfaces():
+    if sys.platform.startswith('linux'):
+        return _parse_ip() or _parse_ifconfig()
+    return _parse_ifconfig() or _parse_ip()
+
+
+def _pick_interfaces():
+    """Return (loopback, broadcast, multicast) interfaces.  Multicast
+    uses loopback where it supports multicast (macOS); Linux lo does not."""
+    want = os.environ.get('KPLEX_TEST_IFACE')
+    ifs = interfaces()
+    lo = bcast = mcast = None
+    for name, info in ifs.items():
+        fl = info['flags']
+        if 'LOOPBACK' in fl:
+            lo = lo or name
+            if 'MULTICAST' in fl and 'UP' in fl and info['addrs'] and not want:
+                mcast = mcast or (name, info['addrs'][0][0])
+    for name, info in ifs.items():
+        fl = info['flags']
+        if want and name != want:
+            continue
+        if 'LOOPBACK' in fl or 'UP' not in fl or not info['addrs']:
+            continue
+        if bcast is None and 'BROADCAST' in fl:
+            for addr, b in info['addrs']:
+                if b:
+                    bcast = (name, addr, b)
+                    break
+        if mcast is None and 'MULTICAST' in fl:
+            mcast = (name, info['addrs'][0][0])
+    return lo, bcast, mcast
+
+
+LOOPBACK_IF, BCAST_IF, MCAST_IF = _pick_interfaces()
+
+
+def free_port(kind=socket.SOCK_STREAM):
+    """Free for both TCP and UDP"""
+    for _ in range(100):
+        s = socket.socket(socket.AF_INET, kind)
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        s.close()
+        other = socket.socket(socket.AF_INET,
+                              socket.SOCK_DGRAM if kind == socket.SOCK_STREAM
+                              else socket.SOCK_STREAM)
+        try:
+            other.bind(('0.0.0.0', port))
+        except OSError:
+            continue
+        finally:
+            other.close()
+        return port
+    raise RuntimeError('no free port')
+
+
+def mcast_group():
+    return '239.255.%d.%d' % (random.randint(1, 254), random.randint(1, 254))
+
+
+def set_reuse(sock):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, 'SO_REUSEPORT'):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+
+
+class Collector:
+
+    def __init__(self, name):
+        self.name = name
+        self.cond = threading.Condition()
+        self.buf = b''
+        self.raw = []
+        self.eof = False
+
+    def feed(self, data):
+        with self.cond:
+            self.buf += data
+            while b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
+                self.raw.append(line.decode('latin-1') + '\n')
+            self.cond.notify_all()
+
+    def set_eof(self):
+        with self.cond:
+            self.eof = True
+            self.cond.notify_all()
+
+    @property
+    def lines(self):
+        with self.cond:
+            return [l.rstrip('\r\n') for l in self.raw]
+
+    @property
+    def data(self):
+        return [l for l in self.lines if not is_probe(l)]
+
+    def wait_for(self, pred, timeout):
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                lines = [l.rstrip('\r\n') for l in self.raw]
+                if pred(lines):
+                    return True
+                left = deadline - time.time()
+                if left <= 0:
+                    return False
+                self.cond.wait(left)
+
+    def wait_data(self, n, timeout=None):
+        return self.wait_for(lambda ls: len([l for l in ls if not is_probe(l)]) >= n,
+                             TIMEOUT if timeout is None else timeout)
+
+
+class ReaderThread(threading.Thread):
+
+    def __init__(self, collector, readfn, fileno):
+        super().__init__(daemon=True)
+        self.collector = collector
+        self.readfn = readfn
+        self.fileno = fileno
+        self.stopping = False
+        self.start()
+
+    def run(self):
+        try:
+            while not self.stopping:
+                r, _, _ = select.select([self.fileno], [], [], 0.1)
+                if not r:
+                    continue
+                try:
+                    data = self.readfn()
+                except OSError:
+                    break
+                if data is None:
+                    continue
+                if not data:
+                    break
+                self.collector.feed(data)
+        except (OSError, ValueError):
+            pass
+        self.collector.set_eof()
+
+    def stop(self):
+        self.stopping = True
+        self.join(2)
+
+
+class Endpoint:
+    can_send = False
+    can_recv = False
+
+    def __init__(self, tc, direction, extra=''):
+        self.tc = tc
+        self.direction = direction
+        self.extra = extra
+        self.collector = Collector(self.__class__.__name__)
+        self.readers = []
+
+    def opts(self, *opts):
+        o = ['direction=' + self.direction] + [x for x in opts if x]
+        if self.extra:
+            o.append(self.extra)
+        return ','.join(o)
+
+    def pre(self):
+        pass
+
+    def post(self):
+        pass
+
+    def send(self, line):
+        raise NotImplementedError
+
+    def close(self):
+        for r in self.readers:
+            r.stop()
+
+
+class TcpServerSide(Endpoint):
+
+    def pre(self):
+        self.port = free_port()
+        self.spec = 'tcp:' + self.opts('mode=server', 'address=127.0.0.1',
+                                       'port=%d' % self.port)
+        self.sock = None
+
+    def post(self):
+        deadline = time.time() + TIMEOUT
+        while True:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.connect(('127.0.0.1', self.port))
+                break
+            except OSError:
+                s.close()
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
+        self.sock = s
+        self.readers.append(ReaderThread(self.collector,
+                                         lambda: s.recv(65536), s.fileno()))
+
+    def send(self, line):
+        self.sock.sendall((line + '\r\n').encode('latin-1'))
+
+    def close(self):
+        super().close()
+        if self.sock:
+            self.sock.close()
+
+
+class TcpClientSide(Endpoint):
+
+    def pre(self):
+        self.lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        set_reuse(self.lsock)
+        self.lsock.bind(('127.0.0.1', 0))
+        self.lsock.listen(5)
+        self.port = self.lsock.getsockname()[1]
+        self.spec = 'tcp:' + self.opts('mode=client', 'address=127.0.0.1',
+                                       'port=%d' % self.port)
+        self.sock = None
+
+    def post(self):
+        self.lsock.settimeout(TIMEOUT)
+        self.sock, _ = self.lsock.accept()
+        s = self.sock
+        self.readers.append(ReaderThread(self.collector,
+                                         lambda: s.recv(65536), s.fileno()))
+
+    def send(self, line):
+        self.sock.sendall((line + '\r\n').encode('latin-1'))
+
+    def close(self):
+        super().close()
+        if self.sock:
+            self.sock.close()
+        self.lsock.close()
+
+
+class UdpRecvMixin:
+    def start_udp_reader(self, sock, ignore=()):
+        self.ignore = set(ignore)
+
+        def rd():
+            data, src = sock.recvfrom(65536)
+            if src[1] in self.ignore_ports():
+                return None
+            self.record_source(src)
+            return data
+        self.readers.append(ReaderThread(self.collector, rd, sock.fileno()))
+
+    def ignore_ports(self):
+        return self.ignore
+
+    def record_source(self, src):
+        pass
+
+
+class UdpUnicastSide(Endpoint, UdpRecvMixin):
+    def pre(self):
+        self.port = free_port(socket.SOCK_DGRAM)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if self.direction == 'out':
+            self.sock.bind(('127.0.0.1', self.port))
+            self.start_udp_reader(self.sock)
+        else:
+            self.dest = ('127.0.0.1', self.port)
+        self.spec = 'udp:' + self.opts('address=127.0.0.1', 'port=%d' % self.port)
+
+    def send(self, line):
+        self.sock.sendto((line + '\r\n').encode('latin-1'), self.dest)
+
+    def close(self):
+        super().close()
+        self.sock.close()
+
+
+class UdpMulticastSide(Endpoint, UdpRecvMixin):
+    def pre(self):
+        if not MCAST_IF:
+            self.tc.skipTest('no multicast-capable IPv4 interface found')
+        self.port = free_port(socket.SOCK_DGRAM)
+        self.group = mcast_group()
+        self.spec = 'udp:' + self.opts('address=' + self.group,
+                                       'port=%d' % self.port,
+                                       'device=' + MCAST_IF[0])
+        ifaddr = socket.inet_aton(MCAST_IF[1])
+        self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, ifaddr)
+        self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        self.tx.bind((MCAST_IF[1], 0))
+        self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        set_reuse(self.rx)
+        self.rx.bind(('', self.port))
+        self.rx.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                           socket.inet_aton(self.group) + ifaddr)
+        self.start_udp_reader(self.rx, ignore=[self.tx.getsockname()[1]])
+
+    def send(self, line):
+        self.tx.sendto((line + '\r\n').encode('latin-1'), (self.group, self.port))
+
+    def close(self):
+        super().close()
+        self.tx.close()
+        self.rx.close()
+
+
+class UdpBroadcastSide(Endpoint, UdpRecvMixin):
+    """Sends real broadcasts on the LAN"""
+
+    def pre(self):
+        if not BCAST_IF:
+            self.tc.skipTest('no broadcast-capable IPv4 interface found')
+        self.port = free_port(socket.SOCK_DGRAM)
+        self.bcast = BCAST_IF[2]
+        self.spec = 'udp:' + self.opts('address=' + self.bcast,
+                                       'port=%d' % self.port)
+        self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.tx.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        self.tx.bind((BCAST_IF[1], 0))
+        self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        set_reuse(self.rx)
+        self.rx.bind(('', self.port))
+        self.start_udp_reader(self.rx, ignore=[self.tx.getsockname()[1]])
+
+    def send(self, line):
+        self.tx.sendto((line + '\r\n').encode('latin-1'), (self.bcast, self.port))
+
+    def close(self):
+        super().close()
+        self.tx.close()
+        self.rx.close()
+
+
+class FileSide(Endpoint):
+    """Input: a FIFO.  Output: a regular file."""
+
+    def pre(self):
+        if self.direction == 'both':
+            raise ValueError('use StdioSide for bi-directional file interfaces')
+        self.path = self.tc.tmpfile('fifo' if self.direction == 'in' else 'out')
+        if self.direction == 'in':
+            os.mkfifo(self.path)
+        self.spec = 'file:' + self.opts('filename=' + self.path)
+        self.fd = None
+
+    def post(self):
+        if self.direction == 'in':
+            # Opening a FIFO for writing fails with ENXIO until kplex opens it
+            deadline = time.time() + TIMEOUT
+            while True:
+                try:
+                    self.fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as e:
+                    if e.errno != errno.ENXIO or time.time() > deadline:
+                        raise
+                    time.sleep(0.05)
+        else:
+            deadline = time.time() + TIMEOUT
+            while not os.path.exists(self.path):
+                if time.time() > deadline:
+                    raise RuntimeError('kplex did not create ' + self.path)
+                time.sleep(0.05)
+            f = open(self.path, 'rb')
+            self.tailer = FileTailer(self.collector, f)
+
+    def send(self, line):
+        os.write(self.fd, (line + '\r\n').encode('latin-1'))
+
+    def close(self):
+        super().close()
+        if self.direction == 'out' and hasattr(self, 'tailer'):
+            self.tailer.stop()
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+class FileTailer(threading.Thread):
+    def __init__(self, collector, f):
+        super().__init__(daemon=True)
+        self.collector, self.f, self.stopping = collector, f, False
+        self.start()
+
+    def run(self):
+        while not self.stopping:
+            data = self.f.read()
+            if data:
+                self.collector.feed(data)
+            else:
+                time.sleep(0.02)
+
+    def stop(self):
+        self.stopping = True
+        self.join(2)
+        self.f.close()
+
+
+class PtyMasterSide(Endpoint):
+    """kplex creates the master pty; the test uses the slave"""
+
+    def pre(self):
+        self.link = self.tc.tmpfile('pty')
+        self.spec = 'pty:' + self.opts('mode=master', 'filename=' + self.link,
+                                       'baud=38400')
+        self.fd = None
+
+    def post(self):
+        deadline = time.time() + TIMEOUT
+        while not os.path.islink(self.link):
+            if time.time() > deadline:
+                raise RuntimeError('kplex did not create pty link')
+            time.sleep(0.05)
+        self.fd = os.open(self.link, os.O_RDWR | os.O_NOCTTY)
+        tty.setraw(self.fd)
+        fd = self.fd
+        self.readers.append(ReaderThread(self.collector,
+                                         lambda: os.read(fd, 65536), fd))
+
+    def send(self, line):
+        os.write(self.fd, (line + '\r\n').encode('latin-1'))
+
+    def close(self):
+        super().close()
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+class PtySlaveSide(Endpoint):
+    """The test creates the pty pair; kplex opens the slave"""
+
+    def pre(self):
+        self.master, self.slave = os.openpty()
+        tty.setraw(self.slave)
+        tty.setraw(self.master)
+        self.spec = 'pty:' + self.opts('mode=slave',
+                                       'filename=' + os.ttyname(self.slave),
+                                       'baud=38400')
+        m = self.master
+        self.readers.append(ReaderThread(self.collector,
+                                         lambda: os.read(m, 65536), m))
+
+    def send(self, line):
+        os.write(self.master, (line + '\r\n').encode('latin-1'))
+
+    def close(self):
+        super().close()
+        os.close(self.master)
+        os.close(self.slave)
+
+
+class StdioSide(Endpoint):
+    """File interface with no filename"""
+
+    def pre(self):
+        self.spec = 'file:' + self.opts()
+        self.tc.want_stdio = True
+
+    def post(self):
+        p = self.tc.kp.p
+        self.wfd = p.stdin.fileno() if p.stdin else None
+        if p.stdout:
+            fd = p.stdout.fileno()
+            self.readers.append(ReaderThread(self.collector,
+                                             lambda: os.read(fd, 65536), fd))
+
+    def send(self, line):
+        os.write(self.wfd, (line + '\r\n').encode('latin-1'))
+
+
+VARIANTS = {
+    'tcpserver': TcpServerSide,
+    'tcpclient': TcpClientSide,
+    'udpunicast': UdpUnicastSide,
+    'udpmulticast': UdpMulticastSide,
+    'udpbroadcast': UdpBroadcastSide,
+    'file': FileSide,
+    'ptymaster': PtyMasterSide,
+    'ptyslave': PtySlaveSide,
+}
+
+
+class KplexProcess:
+    def __init__(self, tc, args, config=None, stdio=False):
+        self.tc = tc
+        self.log = tc.tmpfile('kplex.log')
+        self.vglog = tc.tmpfile('valgrind.log')
+        cmd = []
+        if VALGRIND:
+            cmd += [VALGRIND] + VALGRIND_OPTS + ['--log-file=' + self.vglog]
+        cfg = '-'
+        if config is not None:
+            cfg = tc.tmpfile('kplex.conf')
+            with open(cfg, 'w') as f:
+                f.write(config)
+        cmd += [KPLEX, '-d', '3', '-f', cfg] + list(args)
+        self.cmd = cmd
+        self.logf = open(self.log, 'wb')
+        pipe = subprocess.PIPE if stdio else subprocess.DEVNULL
+        self.p = subprocess.Popen(cmd, stdin=pipe, stdout=pipe,
+                                  stderr=self.logf)
+        self.checked = False
+
+    def stderr(self):
+        with open(self.log, 'rb') as f:
+            return f.read().decode('latin-1')
+
+    def describe(self):
+        return 'command: %s\nkplex stderr:\n%s' % (' '.join(self.cmd), self.stderr())
+
+    def wait(self, timeout=TIMEOUT):
+        try:
+            return self.p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def stop(self, expect_rc=0):
+        if self.checked:
+            return
+        self.checked = True
+        if self.p.poll() is None:
+            self.p.send_signal(signal.SIGTERM)
+        try:
+            rc = self.p.wait(10 * SLOW)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+            self.logf.close()
+            raise AssertionError('kplex did not exit on SIGTERM\n' + self.describe())
+        for f in (self.p.stdin, self.p.stdout):
+            if f:
+                f.close()
+        self.logf.close()
+        self.check_valgrind(rc)
+        if expect_rc is not None and rc != expect_rc:
+            raise AssertionError('kplex exited with status %d (expected %d)\n%s'
+                                 % (rc, expect_rc, self.describe()))
+        return rc
+
+    def check_valgrind(self, rc):
+        if not VALGRIND:
+            return
+        with open(self.vglog) as f:
+            vg = f.read()
+        if rc == 99 or 'definitely lost' in vg or 'Invalid ' in vg:
+            raise AssertionError('valgrind reported errors\n%s\n%s'
+                                 % (vg, self.describe()))
+
+
+class KplexTestCase(unittest.TestCase):
+
+    def setUp(self):
+        if not os.access(KPLEX, os.X_OK):
+            self.skipTest('kplex binary not found at %s (build it first)' % KPLEX)
+        # Short: pty links and sockets dislike long paths
+        self.tmp = tempfile.mkdtemp(prefix='kpt')
+        self.counter = 0
+        self.endpoints = []
+        self.kp = None
+        self.want_stdio = False
+
+    def tearDown(self):
+        err = None
+        if self.kp:
+            try:
+                self.kp.stop()
+            except AssertionError as e:
+                err = e
+        for ep in self.endpoints:
+            try:
+                ep.close()
+            except OSError:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        if err:
+            raise err
+
+    def tmpfile(self, stem):
+        self.counter += 1
+        return os.path.join(self.tmp, '%s%d' % (stem, self.counter))
+
+
+    def endpoint(self, kind, direction, extra=''):
+        cls = VARIANTS[kind] if isinstance(kind, str) else kind
+        ep = cls(self, direction, extra)
+        self.endpoints.append(ep)
+        ep.pre()
+        return ep
+
+    def start(self, *items, options=(), config=None):
+        args = []
+        for o in options:
+            args += ['-o', o]
+        for it in items:
+            args.append(it.spec if isinstance(it, Endpoint) else it)
+        self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio)
+        for it in items:
+            if isinstance(it, Endpoint):
+                try:
+                    it.post()
+                except Exception:
+                    time.sleep(0.2)
+                    raise AssertionError('setting up %s failed\n%s'
+                                         % (it.spec, self.kp.describe()))
+        return self.kp
+
+    def finish(self, expect_rc=0):
+        self.kp.stop(expect_rc)
+
+
+    def sync(self, src, dst):
+        """Send probes from src until one reaches dst"""
+        deadline = time.time() + TIMEOUT * 2
+        n = 0
+        while time.time() < deadline:
+            n += 1
+            src.send(probe(n))
+            if dst.collector.wait_for(lambda ls: any(is_probe(l) for l in ls),
+                                      0.2 * SLOW):
+                return
+        self.fail('no data path from %s to %s\n%s'
+                  % (src.spec, dst.spec, self.kp.describe()))
+
+    def send_all(self, src, lines):
+        for l in lines:
+            src.send(l)
+
+    def expect(self, dst, expected, msg=''):
+        dst.collector.wait_data(len(expected))
+        time.sleep(QUIET)
+        self.assertEqual(dst.collector.data, expected,
+                         '%s\n%s' % (msg, self.kp.describe()))
+
+    def transfer(self, src, dst, lines=PAYLOAD, expected=None):
+        self.sync(src, dst)
+        self.send_all(src, lines)
+        self.expect(dst, list(lines) if expected is None else expected)
+
+
+    def file_run(self, inputs, outputs, options=(), expect_rc=0):
+        """Run kplex on regular-file inputs until it exits; return output lines"""
+        args = []
+        for lines, extra in inputs:
+            path = self.tmpfile('in')
+            with open(path, 'wb') as f:
+                f.write(''.join(l + '\n' for l in lines).encode('latin-1'))
+            args.append('file:direction=in,filename=' + path +
+                        (',' + extra if extra else ''))
+        opaths = []
+        for extra in outputs:
+            path = self.tmpfile('out')
+            opaths.append(path)
+            args.append('file:direction=out,filename=' + path +
+                        (',' + extra if extra else ''))
+        self.start(*args, options=options)
+        rc = self.kp.wait(TIMEOUT * 2)
+        if rc is None:
+            self.fail('kplex did not exit at end of input\n' + self.kp.describe())
+        self.finish(expect_rc)
+        result = []
+        for path in opaths:
+            with open(path, 'rb') as f:
+                result.append(f.read().decode('latin-1').splitlines())
+        return result
+
+
+class TransportMatrix(KplexTestCase):
+    """Generated: test_<input>_to_<output>"""
+
+def _make_matrix_test(src_kind, dst_kind):
+    def test(self):
+        src = self.endpoint(src_kind, 'in')
+        dst = self.endpoint(dst_kind, 'out')
+        self.start(src, dst)
+        lines = PAYLOAD + [TAG_S_C + GGA]
+        self.transfer(src, dst, lines, PAYLOAD + [GGA])
+        if dst_kind != 'file':
+            # file interfaces default to LF
+            self.assertTrue(all(l.endswith('\r\n') for l in dst.collector.raw),
+                            dst.collector.raw)
+        self.finish()
+    test.__doc__ = 'data flows from %s input to %s output' % (src_kind, dst_kind)
+    return test
+
+
+for _s in VARIANTS:
+    for _d in VARIANTS:
+        setattr(TransportMatrix, 'test_%s_to_%s' % (_s, _d),
+                _make_matrix_test(_s, _d))
+
+
+class Bidirectional(KplexTestCase):
+
+    IN_ONLY = [GGA, DBT, VDM]
+    OUT_ONLY = [RMC, MWV, GLL]
+
+    def run_both(self, kind, check_out=True, check_in=True):
+        fin = self.endpoint('file', 'in', 'name=fifo')
+        both = self.endpoint(kind, 'both', 'name=dut')
+        fout = self.endpoint('file', 'out', 'ofilter=-all%fifo')
+        self.start(fin, both, fout)
+        if check_out:
+            self.sync(fin, both)
+            self.send_all(fin, self.OUT_ONLY)
+            both.collector.wait_data(len(self.OUT_ONLY))
+        if check_in:
+            self.sync(both, fout)
+            self.send_all(both, self.IN_ONLY)
+            fout.collector.wait_data(len(self.IN_ONLY))
+        time.sleep(QUIET)
+        if check_in:
+            # Exactly once: also shows kplex didn't re-read its own output
+            self.assertEqual(fout.collector.data, self.IN_ONLY, self.kp.describe())
+        if check_out:
+            self.assertEqual(both.collector.data, self.OUT_ONLY, self.kp.describe())
+        self.finish()
+
+    def test_tcp_server_both(self):
+        self.run_both('tcpserver')
+
+    def test_tcp_client_both(self):
+        self.run_both('tcpclient')
+
+    def test_udp_broadcast_both(self):
+        self.run_both('udpbroadcast')
+
+    def test_udp_multicast_both(self):
+        # kplex disables multicast loopback here, so only input is observable
+        self.run_both('udpmulticast', check_out=False)
+
+    def test_udp_multicast_both_ignores_own_output(self):
+        fin = self.endpoint('file', 'in', 'name=fifo')
+        both = self.endpoint('udpmulticast', 'both', 'name=dut')
+        fout = self.endpoint('file', 'out', 'ofilter=-all%fifo')
+        self.start(fin, both, fout)
+        self.sync(both, fout)
+        self.send_all(fin, self.OUT_ONLY)
+        time.sleep(QUIET * 2)
+        self.assertEqual(fout.collector.data, [], self.kp.describe())
+        self.finish()
+
+    def test_multicast_output_honours_device(self):
+        if BCAST_IF and MCAST_IF[0] == BCAST_IF[0]:
+            self.skipTest('multicast device is the default route interface; '
+                          'this test needs them to differ')
+        fin = self.endpoint('file', 'in')
+        dst = self.endpoint('udpmulticast', 'out')
+        self.start(fin, dst)
+        self.transfer(fin, dst, [GGA])
+        self.finish()
+
+    def test_pty_master_both(self):
+        self.run_both('ptymaster')
+
+    def test_pty_slave_both(self):
+        self.run_both('ptyslave')
+
+    def test_file_stdio_both(self):
+        self.run_both(StdioSide)
+
+    def test_tcp_loopback_yes(self):
+        both = self.endpoint('tcpserver', 'both', 'loopback=yes')
+        fout = self.endpoint('file', 'out')
+        self.start(both, fout)
+        self.transfer(both, fout, [GGA, RMC])
+        both.collector.wait_data(2)
+        self.assertEqual(both.collector.data, [GGA, RMC])
+        self.finish()
+
+    def test_tcp_server_multiple_clients(self):
+        srv = self.endpoint('tcpserver', 'both')
+        fout = self.endpoint('file', 'out')
+        self.start(srv, fout)
+        a, b = srv, TcpServerSide(self, 'both')
+        b.port, b.spec = srv.port, srv.spec
+        self.endpoints.append(b)
+        b.post()
+        self.sync(a, b)
+        self.sync(b, a)
+        self.send_all(a, [GGA])
+        self.send_all(b, [RMC])
+        self.expect(a, [RMC])
+        self.expect(b, [GGA])
+        self.finish()
+
+    def test_pty_slave_link_removed(self):
+        both = self.endpoint('ptymaster', 'both')
+        fout = self.endpoint('file', 'out')
+        self.start(both, fout)
+        self.assertTrue(os.path.islink(both.link))
+        # The link appears before kplex handles SIGTERM
+        self.sync(both, fout)
+        self.finish()
+        self.assertFalse(os.path.lexists(both.link))
+
+
+def open_fds(pid):
+    if os.path.isdir('/proc/%d/fd' % pid):
+        return len(os.listdir('/proc/%d/fd' % pid))
+    if shutil.which('lsof'):
+        out = subprocess.run(['lsof', '-p', str(pid)], capture_output=True,
+                             text=True).stdout
+        return len(out.splitlines()) - 1
+    return None
+
+
+class TcpReconnect(KplexTestCase):
+    """Issue #63"""
+
+    def run_reconnects(self, direction):
+        ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        set_reuse(ls)
+        ls.bind(('127.0.0.1', 0))
+        ls.listen(5)
+        ls.settimeout(0.2)
+        self.addCleanup(ls.close)
+        other = self.endpoint('file', 'out' if direction == 'in' else 'in')
+        self.start(other, 'tcp:mode=client,persist=yes,retry=1,direction=%s,'
+                   'address=127.0.0.1,port=%d' % (direction, ls.getsockname()[1]))
+        if open_fds(self.kp.p.pid) is None:
+            self.skipTest('no way to count open files')
+        counts = []
+        for _ in range(5):
+            deadline = time.time() + TIMEOUT
+            while True:
+                if direction != 'in':
+                    other.send(GLL)
+                try:
+                    conn, _ = ls.accept()
+                    break
+                except socket.timeout:
+                    if time.time() > deadline:
+                        self.fail('kplex did not reconnect\n' + self.kp.describe())
+            time.sleep(0.2 * SLOW)
+            counts.append(open_fds(self.kp.p.pid))
+            conn.close()
+        self.assertEqual(len(set(counts)), 1, 'open files per reconnect: %s' % counts)
+        self.finish()
+
+    def test_client_out(self):
+        self.run_reconnects('out')
+
+    def test_client_in(self):
+        self.run_reconnects('in')
+
+    def test_client_both(self):
+        self.run_reconnects('both')
+
+
+class FileInterface(KplexTestCase):
+
+    def test_regular_file_to_file(self):
+        out, = self.file_run([(PAYLOAD, '')], [''])
+        self.assertEqual(out, PAYLOAD)
+
+    def test_file_output_eol_n_default(self):
+        self.file_run([([GGA], '')], [''])
+        with open(os.path.join(self.tmp, 'out2'), 'rb') as f:
+            self.assertEqual(f.read(), (GGA + '\n').encode())
+
+    def test_file_output_eol_rn(self):
+        self.file_run([([GGA], '')], ['eol=rn'])
+        with open(os.path.join(self.tmp, 'out2'), 'rb') as f:
+            self.assertEqual(f.read(), (GGA + '\r\n').encode())
+
+    def test_file_output_append(self):
+        path = self.tmpfile('appendout')
+        with open(path, 'w') as f:
+            f.write(GLL + '\n')
+        inp = self.tmpfile('in')
+        with open(inp, 'w') as f:
+            f.write(GGA + '\n')
+        self.start('file:direction=in,filename=' + inp,
+                   'file:direction=out,append=yes,filename=' + path)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        with open(path) as f:
+            self.assertEqual(f.read().splitlines(), [GLL, GGA])
+
+    def test_stdin_to_stdout(self):
+        self.want_stdio = True
+        self.start('file:direction=in', 'file:direction=out')
+        out, _ = self.kp.p.communicate(
+            ''.join(l + '\n' for l in PAYLOAD).encode(), timeout=TIMEOUT)
+        self.kp.p.stdin = self.kp.p.stdout = None
+        self.finish()
+        self.assertEqual(out.decode().splitlines(), PAYLOAD)
+
+    def test_config_file(self):
+        inp, outp = self.tmpfile('in'), self.tmpfile('out')
+        with open(inp, 'w') as f:
+            f.write(''.join(l + '\n' for l in PAYLOAD))
+        self.start(config='# test config\n[file]\ndirection=in\nfilename=%s\n'
+                   '[file]\ndirection=out\nfilename=%s\nofilter=-SDDBT\n'
+                   % (inp, outp))
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        with open(outp) as f:
+            self.assertEqual(f.read().splitlines(),
+                             [l for l in PAYLOAD if l != DBT])
+
+
+class TagBlocks(KplexTestCase):
+
+    def parse_tag(self, line):
+        m = TAG_RE.match(line)
+        self.assertIsNotNone(m, 'no well formed TAG block: %r' % line)
+        self.assertEqual(m.group('cs'), checksum(m.group('body')),
+                         'bad TAG block checksum: %r' % line)
+        params = dict(p.split(':', 1) for p in m.group('body').split(','))
+        return params, m.group('sen'), m.group('body')
+
+
+    def test_single_tag_stripped(self):
+        out, = self.file_run([([TAG_S_C + GGA], '')], [''])
+        self.assertEqual(out, [GGA])
+
+    def test_chained_tags_stripped(self):
+        lines = [TAG_G + TAG_S_C_AI + AIVDM_2_1]
+        out, = self.file_run([(lines, '')], [''])
+        self.assertEqual(out, [AIVDM_2_1])
+
+    def test_tag_with_escapes_stripped(self):
+        t = tagblock('s:GP0001,t:Port^20Bow^2CGPS^5C')
+        out, = self.file_run([([t + GLL], '')], [''])
+        self.assertEqual(out, [GLL])
+
+    def test_all_tag_parameters_stripped(self):
+        t = tagblock('c:1700000000123,d:ECDIS1,g:1-1-42,n:1045,r:45210,s:GP0001,t:hi')
+        out, = self.file_run([([t + RMC], '')], [''])
+        self.assertEqual(out, [RMC])
+
+    def test_tagged_and_untagged_mixed(self):
+        lines = [GGA, TAG_S_C + GLL, RMC, TAG_G + TAG_S_C_AI + AIVDM_2_1, DBT]
+        out, = self.file_run([(lines, '')], [''])
+        self.assertEqual(out, [GGA, GLL, RMC, AIVDM_2_1, DBT])
+
+    def test_tag_input_strict_crlf(self):
+        src = self.endpoint('tcpserver', 'in')
+        dst = self.endpoint('file', 'out')
+        self.start(src, dst)
+        self.transfer(src, dst, [TAG_S_C + GGA, TAG_G + TAG_S_C_AI + AIVDM_2_1],
+                      [GGA, AIVDM_2_1])
+        self.finish()
+
+    def test_tag_only_line_produces_nothing(self):
+        lines = [GLL, TAG_S_C, RMC]
+        out, = self.file_run([(lines, '')], [''])
+        self.assertEqual(out, [GLL, RMC])
+
+    def test_tag_only_line_after_sentence_without_checksum(self):
+        nocs = '$GPGLL,4916.45,N,12311.12,W,225444,A'
+        lines = [nocs, TAG_S_C, RMC]
+        out, = self.file_run([(lines, '')], [''])
+        self.assertEqual(out, [nocs, RMC])
+
+    def test_tag_only_first_line(self):
+        out, = self.file_run([([TAG_S_C, GGA], '')], [''])
+        self.assertEqual(out, [GGA])
+
+    def test_overlong_tag_not_forwarded(self):
+        """TAG blocks are limited to 80 characters"""
+        t = tagblock('t:' + 'x' * 90)
+        out, = self.file_run([([t + GGA, RMC], '')], [''])
+        self.assertTrue(all(l in (GGA, RMC) for l in out), out)
+        self.assertIn(RMC, out)
+
+
+    def test_srctag_yes_named(self):
+        out, = self.file_run([([GGA, VDM], '')], ['name=myout,srctag=yes'])
+        self.assertEqual(len(out), 2)
+        for line, sen in zip(out, [GGA, VDM]):
+            params, s, body = self.parse_tag(line)
+            self.assertEqual(body, 's:myout')
+            self.assertEqual(s, sen)
+
+    def test_srctag_yes_unnamed_is_kplex(self):
+        out, = self.file_run([([GGA], '')], ['srctag=yes'])
+        self.assertEqual(out, ['\\s:kplex*23\\' + GGA])
+
+    def test_srctag_truncated_to_15(self):
+        out, = self.file_run([([GGA], '')], ['name=abcdefghijklmnopqrst,srctag=yes'])
+        params, s, _ = self.parse_tag(out[0])
+        self.assertEqual(params['s'], 'abcdefghijklmno')
+
+    def test_srctag_input(self):
+        out, = self.file_run([([GGA], 'name=gps1'), ([DBT], 'name=sounder'),
+                              ([RMC], '')],
+                             ['srctag=input'])
+        srcs = {}
+        for line in out:
+            params, s, _ = self.parse_tag(line)
+            srcs[s] = params['s']
+        self.assertEqual(srcs, {GGA: 'gps1', DBT: 'sounder', RMC: 'kplex'})
+
+    def test_srctag_no(self):
+        out, = self.file_run([([GGA], '')], ['name=x,srctag=no'])
+        self.assertEqual(out, [GGA])
+
+    def test_timestamp_seconds(self):
+        t0 = int(time.time())
+        out, = self.file_run([([GGA], '')], ['timestamp=s'])
+        t1 = int(time.time())
+        params, s, body = self.parse_tag(out[0])
+        self.assertEqual(s, GGA)
+        self.assertRegex(params['c'], r'^\d{10}$')
+        self.assertTrue(t0 <= int(params['c']) <= t1, (t0, params['c'], t1))
+
+    def test_timestamp_milliseconds(self):
+        t0 = int(time.time() * 1000)
+        out, = self.file_run([([GGA], '')], ['timestamp=ms'])
+        t1 = int(time.time() * 1000)
+        params, s, _ = self.parse_tag(out[0])
+        self.assertRegex(params['c'], r'^\d{13}$')
+        self.assertTrue(t0 - 1000 <= int(params['c']) <= t1 + 1000)
+
+    def test_srctag_and_timestamp_combined(self):
+        out, = self.file_run([([GGA], '')], ['name=nav,srctag=yes,timestamp=s'])
+        params, s, body = self.parse_tag(out[0])
+        self.assertRegex(body, r'^s:nav,c:\d{10}$')
+
+    def test_input_tag_replaced_not_passed_through(self):
+        out, = self.file_run([([TAG_S_C + GGA], 'name=in1')], ['srctag=input'])
+        params, s, body = self.parse_tag(out[0])
+        self.assertEqual(body, 's:in1')
+        self.assertEqual(s, GGA)
+
+    def _tag_output(self, kind):
+        src = self.endpoint('file', 'in')
+        dst = self.endpoint(kind, 'out', 'name=tagged,srctag=yes,timestamp=ms')
+        self.start(src, dst)
+        self.sync(src, dst)
+        self.send_all(src, [GGA, VDM])
+        dst.collector.wait_data(2)
+        time.sleep(QUIET)
+        data = dst.collector.data
+        self.assertEqual(len(data), 2, data)
+        for line, sen in zip(data, [GGA, VDM]):
+            params, s, _ = self.parse_tag(line)
+            self.assertEqual(s, sen)
+            self.assertEqual(params['s'], 'tagged')
+            self.assertRegex(params['c'], r'^\d{13}$')
+        self.finish()
+
+    def test_tag_output_tcpserver(self):
+        self._tag_output('tcpserver')
+
+    def test_tag_output_tcpclient(self):
+        self._tag_output('tcpclient')
+
+    def test_tag_output_udpunicast(self):
+        self._tag_output('udpunicast')
+
+    def test_tag_output_udpmulticast(self):
+        self._tag_output('udpmulticast')
+
+    def test_tag_output_udpbroadcast(self):
+        self._tag_output('udpbroadcast')
+
+    def test_tag_output_ptymaster(self):
+        self._tag_output('ptymaster')
+
+    def test_tag_output_ptyslave(self):
+        self._tag_output('ptyslave')
+
+
+class Filters(KplexTestCase):
+
+    def run_ifilter(self, flt, lines=PAYLOAD):
+        out, = self.file_run([(lines, 'ifilter=' + flt)], [''])
+        return out
+
+    def run_ofilter(self, flt, lines=PAYLOAD):
+        out, = self.file_run([(lines, '')], ['ofilter=' + flt])
+        return out
+
+    def check_both(self, flt, expected, lines=PAYLOAD):
+        self.assertEqual(self.run_ifilter(flt, lines), expected, 'ifilter=' + flt)
+        self.tearDown()
+        self.setUp()
+        self.assertEqual(self.run_ofilter(flt, lines), expected, 'ofilter=' + flt)
+
+    def test_no_filter_passes_all(self):
+        self.check_both('+all', PAYLOAD)
+
+    def test_deny_all(self):
+        self.check_both('-all', [])
+
+    def test_deny_one(self):
+        self.check_both('-SDDBT', [l for l in PAYLOAD if l != DBT])
+
+    def test_allow_without_deny_is_pointless(self):
+        self.check_both('+GP***:+AI***:+SDDBT', PAYLOAD)
+
+    def test_allow_list_then_deny_all(self):
+        self.check_both('+GP***:+AIVDM:+SDDBT:-all', [GGA, GLL, RMC, DBT, VDM])
+
+    def test_order_matters(self):
+        self.check_both('-all:+GPGGA', [])
+
+    def test_first_match_wins(self):
+        self.check_both('+GPRMC:-GP***', [l for l in PAYLOAD if l not in (GGA, GLL)])
+
+    def test_wildcard_any_position(self):
+        self.check_both('+**G**:-all', [GGA, GLL, GSV])
+        self.tearDown()
+        self.setUp()
+        self.check_both('+***M*:-all', [RMC, PGRMZ])
+
+    def test_talker_wildcard(self):
+        self.check_both('-GP***', [DBT, MWV, VDM, GSV, PGRMZ])
+
+    def test_ais_encapsulation_sentence(self):
+        self.check_both('+AIVDM:-all', [VDM])
+
+    def test_proprietary(self):
+        self.check_both('+PGRMZ:-all', [PGRMZ])
+        self.tearDown()
+        self.setUp()
+        self.check_both('-P****', [l for l in PAYLOAD if l != PGRMZ])
+
+    def test_filter_ignores_tag_block(self):
+        self.check_both('+GPGGA:-all', [GGA], lines=[TAG_S_C + GGA, TAG_S_C + RMC])
+
+    def test_ofilter_only_affects_its_output(self):
+        a, b = self.file_run([(PAYLOAD, '')], ['ofilter=+GPGGA:-all', ''])
+        self.assertEqual(a, [GGA])
+        self.assertEqual(b, PAYLOAD)
+
+    def test_ifilter_only_affects_its_input(self):
+        out, = self.file_run([([GGA, RMC], 'ifilter=-GPGGA'), ([GGA, DBT], '')], [''])
+        self.assertEqual(sorted(out), sorted([RMC, GGA, DBT]))
+
+    def test_ifilter_then_ofilter(self):
+        out, = self.file_run([(PAYLOAD, 'ifilter=-GPGGA')],
+                             ['ofilter=-GPRMC'])
+        self.assertEqual(out, [l for l in PAYLOAD if l not in (GGA, RMC)])
+
+    def test_ofilter_by_source_interface(self):
+        out, = self.file_run([([GGA, DBT], 'name=gps'), ([RMC, MWV], 'name=other')],
+                             ['ofilter=+GP***%gps:-GP***:+SDDBT%gps:-all'])
+        self.assertEqual(sorted(out), sorted([GGA, DBT]))
+
+    def test_ofilter_all_by_source(self):
+        out, = self.file_run([([GGA, DBT], 'name=gps'), ([RMC, MWV], 'name=other')],
+                             ['ofilter=-all%other'])
+        self.assertEqual(sorted(out), sorted([GGA, DBT]))
+
+    def test_ifilter_ignored_on_output(self):
+        out, = self.file_run([(PAYLOAD, '')], ['ifilter=-all'])
+        self.assertEqual(out, PAYLOAD)
+
+    def test_ofilter_ignored_on_input(self):
+        out, = self.file_run([(PAYLOAD, 'ofilter=-all')], [''])
+        self.assertEqual(out, PAYLOAD)
+
+    def test_bidirectional_uses_ifilter_in_ofilter_out(self):
+        fin = self.endpoint('file', 'in')
+        both = self.endpoint('tcpserver', 'both',
+                             'ifilter=+PKPLX:+GPGGA:-all,ofilter=+PKPLX:+GPRMC:-all')
+        fout = self.endpoint('file', 'out')
+        self.start(fin, both, fout)
+        self.sync(both, fout)
+        self.sync(fin, both)
+        self.send_all(both, [GGA, RMC, DBT])
+        self.send_all(fin, [GGA, RMC, DBT])
+        self.expect(both, [RMC])
+        fout.collector.wait_data(4)
+        time.sleep(QUIET)
+        self.assertEqual(sorted(fout.collector.data), sorted([GGA, GGA, RMC, DBT]))
+        self.finish()
+
+    def test_tcp_server_connections_inherit_ofilter(self):
+        fin = self.endpoint('file', 'in')
+        srv = self.endpoint('tcpserver', 'out', 'ofilter=+PKPLX:+GPGGA:-all')
+        self.start(fin, srv)
+        second = TcpServerSide(self, 'out')
+        second.port, second.spec = srv.port, srv.spec
+        self.endpoints.append(second)
+        second.post()
+        self.sync(fin, srv)
+        self.sync(fin, second)
+        self.send_all(fin, PAYLOAD)
+        self.expect(srv, [GGA])
+        self.expect(second, [GGA])
+        self.finish()
+
+    def test_tcp_server_input_inherits_ifilter(self):
+        srv = self.endpoint('tcpserver', 'in', 'ifilter=+PKPLX:-SDDBT')
+        fout = self.endpoint('file', 'out')
+        self.start(srv, fout)
+        self.transfer(srv, fout, PAYLOAD, [l for l in PAYLOAD if l != DBT])
+        self.finish()
+
+    def test_ofilter_on_udp_output(self):
+        fin = self.endpoint('file', 'in')
+        dst = self.endpoint('udpunicast', 'out', 'ofilter=+PKPLX:+**DBT:-all')
+        self.start(fin, dst)
+        self.transfer(fin, dst, PAYLOAD, [DBT])
+        self.finish()
+
+    def test_ifilter_on_pty_input(self):
+        src = self.endpoint('ptymaster', 'in', 'ifilter=-AI***')
+        fout = self.endpoint('file', 'out')
+        self.start(src, fout)
+        self.transfer(src, fout, PAYLOAD, [l for l in PAYLOAD if l != VDM])
+        self.finish()
+
+    def test_limit_rule(self):
+        fin = self.endpoint('file', 'in')
+        fout = self.endpoint('file', 'out', 'ofilter=~GPRMC/1')
+        self.start(fin, fout)
+        self.sync(fin, fout)
+        self.send_all(fin, [RMC, GGA, RMC, RMC])
+        fout.collector.wait_data(2)
+        time.sleep(1.5)
+        self.send_all(fin, [RMC, GGA])
+        self.expect(fout, [RMC, GGA, RMC, GGA])
+        self.finish()
+
+    def test_limit_rule_ifilter_with_deny(self):
+        out, = self.file_run([([RMC, GGA, RMC, DBT, RMC], 'ifilter=~GPRMC/3600:-all')],
+                             [''])
+        self.assertEqual(out, [RMC])
+
+    def test_invalid_filters_rejected(self):
+        inp = self.tmpfile('in')
+        open(inp, 'w').close()
+        accepted = []
+        for bad in ['GPGGA', '+GPGGAX', '~GPRMC', '~GPRMC/x', '+GPGGA/5',
+                    '+GPGGA%nosuchif', '+GPGGA::-all']:
+            out = self.tmpfile('out')
+            p = subprocess.run([KPLEX, '-f', '-', 'file:direction=in,filename=' + inp,
+                                'file:direction=out,filename=%s,ofilter=%s' % (out, bad)],
+                               capture_output=True, timeout=TIMEOUT)
+            if p.returncode == 0:
+                accepted.append(bad)
+        self.assertEqual(accepted, [], 'invalid filters accepted')
+
+
+if __name__ == '__main__':
+    print('kplex: %s' % KPLEX, file=sys.stderr)
+    print('valgrind: %s' % ('%s (%s)' % (VALGRIND, VALGRIND_VERSION)
+                            if VALGRIND else 'not used'), file=sys.stderr)
+    print('loopback if: %s, broadcast if: %s, multicast if: %s'
+          % (LOOPBACK_IF, BCAST_IF, MCAST_IF), file=sys.stderr)
+    unittest.main()
