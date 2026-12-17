@@ -912,15 +912,15 @@ int unlink_interface(iface_t *ifa)
 void iface_destroy(void *ifptr)
 {
     iface_t *ifa = (iface_t *) ifptr;
+    int oldstate;
 
+    /* Before logging, which could otherwise act on a cancel here */
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     DEBUG(3,catgets(cat,2,37,"Cleaning up data for exiting %s %s %s id %x"),
             (ifa->direction == IN)?catgets(cat,2,38,"input"):
             catgets(cat,2,39,"output"),(ifa->id & IDMINORBITS)?
             catgets(cat,2,40,"connection"):catgets(cat,2,41,"interface"),
             ifa->name,ifa->id);
-    int oldstate;
-
-    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     if (ifa->heartbeat && ifa->q) {
         stop_heartbeat(ifa);
     }
