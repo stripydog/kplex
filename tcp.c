@@ -171,6 +171,11 @@ int do_connect(iface_t *ifa)
     hints.ai_socktype=SOCK_STREAM;
     abase = NULL;
 
+    if (ift->fd >= 0) {
+        close(ift->fd);
+        ift->fd = -1;
+    }
+
    while (!done) {
         if ((err=getaddrinfo(ift->shared->host,ift->shared->port,&hints,&abase))) {
             logerr(0,catgets(cat,10,25,
@@ -192,6 +197,7 @@ int do_connect(iface_t *ifa)
             if (connect(ift->fd,aptr->ai_addr,aptr->ai_addrlen) == 0)
                 break;
             close(ift->fd);
+            ift->fd = -1;
         }
         freeaddrinfo(abase);
         if (aptr) {
@@ -780,6 +786,7 @@ iface_t *init_tcp(iface_t *ifa)
 
     ift->qsize=DEFQSIZE;
     ift->shared=NULL;
+    ift->fd=-1;
     preamble=NULL;
 
     for(opt=ifa->options;opt;opt=opt->next) {
@@ -1020,6 +1027,7 @@ iface_t *init_tcp(iface_t *ifa)
             err=errno;
         }
         close(ift->fd);
+        ift->fd = -1;
      }
 
     if (connection == NULL && (!flag_test(ifa,F_IPERSIST))) {
