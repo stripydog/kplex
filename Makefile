@@ -71,6 +71,10 @@ clean:
 	-rm -f kplex $(objects)
 	-rm -f $(LOCALES)
 
+.PHONY: test
+test: kplex
+	python3 tests/test_kplex.py -v
+
 .PHONY: release
 release:
 	sudo ./release
