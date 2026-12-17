@@ -1362,7 +1362,7 @@ void do_read(iface_t *ifa)
             case '\r':
             case '\n':
             case '\0':
-                if (senstate == SEN_SENPROC || senstate == SEN_TAGSEEN) {
+                if (senstate == SEN_SENPROC) {
                     if (loose || (nocr && *bptr == '\n')) {
                         *ptr++='\r';
                         *ptr='\n';
