@@ -1820,11 +1820,11 @@ int main(int argc, char ** argv)
      * mapping so we can update references to "name" with an id
      */
     for (ifptr=lists.initialized;ifptr;ifptr=ifptr->next) {
-        if (ifptr->direction != IN && ifptr->ofilter) {
-            if (name2id(ifptr->ofilter)) {
-                logterm(errno,catgets(cat,2,26,
-                        "Name to interface translation failed"));
-            }
+        if ((ifptr->direction != IN && name2id(ifptr->ofilter)) ||
+                (ifptr->direction != OUT && name2id(ifptr->ifilter))) {
+            logerr(0,catgets(cat,2,26,
+                    "Name to interface translation failed"));
+            timetodie++;
         }
         if (ifptr->heartbeat) {
             if (lists.eventmgr == NULL) {
@@ -1848,6 +1848,12 @@ int main(int argc, char ** argv)
         timetodie++;
     }
 
+    if (name2id(engine->ofilter)) {
+        logerr(0,catgets(cat,2,29,
+                "Failed to translate interface names to IDs"));
+        timetodie++;
+    }
+
     if (timetodie) {
         for (ifptr=lists.initialized;ifptr;ifptr=ifptr2) {
             ifptr2=ifptr->next;
@@ -1855,10 +1861,6 @@ int main(int argc, char ** argv)
         }
         exit(1);
     }
-
-    if (name2id(engine->ofilter))
-            logterm(errno,catgets(cat,2,29,
-                    "Failed to translate interface names to IDs"));
 
     if (engine->options)
         free_options(engine->options);

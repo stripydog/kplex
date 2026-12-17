@@ -284,6 +284,10 @@ sfilter_t *getfilter(char *fstring)
                 break;
         }
 
+        if (tfilter->type == LIMIT && (*fstring != FILTEROPTDELIM ||
+                fstring[1] < '0' || fstring[1] > '9'))
+            break;
+
         if (*fstring == FILTEROPTDELIM) {
             if (tfilter->type == LIMIT) {
                 while(*++fstring) {
