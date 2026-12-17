@@ -46,8 +46,6 @@ void cleanup_tcp(iface_t *ifa)
     struct if_tcp *ift = (struct if_tcp *)ifa->info;
     if (ift->shared) {
         /* io_mutex is held in cleanup routines to serialize this */
-        /* unlock shared mutex in case we were interupted whilst holding it */
-        (void)  pthread_mutex_unlock(&ift->shared->t_mutex);
         if (!(ift->shared->donewith)) {
             ift->shared->donewith++;
             return;
@@ -310,11 +308,36 @@ ssize_t reread(iface_t *ifa, char *buf, int bsize)
     return(nread);
 }
 
+/* What a cancelled thread must undo in the shared persist state */
+struct tcp_cancel {
+    struct if_tcp_shared *shared;
+    int locked;
+    int incrit;
+    int fixer;
+};
+
+static void tcp_cancel_cleanup(void *arg)
+{
+    struct tcp_cancel *tc = (struct tcp_cancel *) arg;
+
+    if (!tc->locked && !tc->incrit)
+        return;
+    if (!tc->locked)
+        pthread_mutex_lock(&tc->shared->t_mutex);
+    if (tc->fixer)
+        tc->shared->fixing=0;
+    if (tc->incrit)
+        tc->shared->critical--;
+    pthread_cond_signal(&tc->shared->fv);
+    pthread_mutex_unlock(&tc->shared->t_mutex);
+}
+
 ssize_t read_tcp(struct iface *ifa, char *buf)
 {
     struct if_tcp *ift = (struct if_tcp *) ifa->info;
     ssize_t nread;
     int done=0;
+    struct tcp_cancel tc = { ift->shared, 0, 0, 0 };
 
     /* Wow this is ugly and due a complete re-write.  In persist mode we first
        check if a pair thread (ie writer to this thread's reader on a bi-
@@ -332,13 +355,16 @@ ssize_t read_tcp(struct iface *ifa, char *buf)
        fix it because we're just leaving the critical region.
      */
 
+    pthread_cleanup_push(tcp_cancel_cleanup,&tc);
     for(nread=0;nread<=0;) {
         if (flag_test(ifa,F_PERSIST)) {
             pthread_mutex_lock(&ift->shared->t_mutex);
             if (ift->fd == -1)
                 done++;
-            else
+            else {
                 ift->shared->critical++;
+                tc.incrit=1;
+            }
             pthread_mutex_unlock(&ift->shared->t_mutex);
             if (done) {
                 nread=-1;
@@ -361,12 +387,14 @@ ssize_t read_tcp(struct iface *ifa, char *buf)
             if (!flag_test(ifa,F_PERSIST))
                 break;
             pthread_mutex_lock(&ift->shared->t_mutex);
+            tc.locked=1;
             if (ift->shared->fixing) {
                 pthread_cond_signal(&ift->shared->fv);    
                 pthread_cond_wait(&ift->shared->fv,&ift->shared->t_mutex);
             } else {
                 if (ift->shared->critical == 2) {
                     ift->shared->fixing++;
+                    tc.fixer=1;
                     (void) shutdown(ift->fd,SHUT_RDWR);
                     pthread_cond_wait(&ift->shared->fv,&ift->shared->t_mutex);
                 }
@@ -379,19 +407,24 @@ ssize_t read_tcp(struct iface *ifa, char *buf)
                 }
                 if (ift->shared->fixing) {
                     ift->shared->fixing=0;
+                    tc.fixer=0;
                     pthread_cond_signal(&ift->shared->fv);
                 }
             }
             ift->shared->critical--;
+            tc.incrit=0;
+            tc.locked=0;
             pthread_mutex_unlock(&ift->shared->t_mutex);
         } else if (flag_test(ifa,F_PERSIST)) {
             pthread_mutex_lock(&ift->shared->t_mutex);
             ift->shared->critical--;
+            tc.incrit=0;
             if (ift->shared->fixing)
                 pthread_cond_signal(&ift->shared->fv);
             pthread_mutex_unlock(&ift->shared->t_mutex);
         }
     }
+    pthread_cleanup_pop(0);
     return nread;
 }
 
@@ -404,6 +437,7 @@ void write_tcp(struct iface *ifa)
     int cnt=1;
     int done = 0;
     struct iovec iov[2];
+    struct tcp_cancel tc = { ift->shared, 0, 0, 0 };
 
     if (ifa->tagflags) {
         if ((iov[0].iov_base=malloc(TAGMAX)) == NULL) {
@@ -417,6 +451,7 @@ void write_tcp(struct iface *ifa)
         }
     }
 
+    pthread_cleanup_push(tcp_cancel_cleanup,&tc);
     for(;(!done);) {
 
         if ((sptr = next_senblk(ifa->q)) == NULL)
@@ -446,8 +481,10 @@ void write_tcp(struct iface *ifa)
             pthread_mutex_lock(&ift->shared->t_mutex);
             if (ift->fd == -1)
                 done++;
-            else
+            else {
                 ift->shared->critical++;
+                tc.incrit=1;
+            }
             pthread_mutex_unlock(&ift->shared->t_mutex);
             if (done) {
                 senblk_free(sptr,ifa->q);
@@ -463,12 +500,14 @@ void write_tcp(struct iface *ifa)
                 break;
             }
             pthread_mutex_lock(&ift->shared->t_mutex);
+            tc.locked=1;
             if (ift->shared->fixing) {
                 pthread_cond_signal(&ift->shared->fv);
                 pthread_cond_wait(&ift->shared->fv,&ift->shared->t_mutex);
             } else {
                 if (ift->shared->critical == 2) {
                     ift->shared->fixing++;
+                    tc.fixer=1;
                     (void) shutdown(ift->fd,SHUT_RDWR);
                     pthread_cond_wait(&ift->shared->fv,&ift->shared->t_mutex);
                 }
@@ -481,20 +520,25 @@ void write_tcp(struct iface *ifa)
                 }
                 if (ift->shared->fixing) {
                     ift->shared->fixing=0;
+                    tc.fixer=0;
                     pthread_cond_signal(&ift->shared->fv);
                 }
             }
             ift->shared->critical--;
+            tc.incrit=0;
+            tc.locked=0;
             pthread_mutex_unlock(&ift->shared->t_mutex);
         } else if (flag_test(ifa,F_PERSIST)) {
             pthread_mutex_lock(&ift->shared->t_mutex);
             ift->shared->critical--;
+            tc.incrit=0;
             if (ift->shared->fixing)
                 pthread_cond_signal(&ift->shared->fv);
             pthread_mutex_unlock(&ift->shared->t_mutex);
         }
         senblk_free(sptr,ifa->q);
     }
+    pthread_cleanup_pop(0);
 
     if (cnt == 2)
         free(iov[0].iov_base);
@@ -508,10 +552,11 @@ void delayed_connect(iface_t *ifa)
     int ret;
 
     pthread_mutex_lock(&ift->shared->t_mutex);
+    pthread_cleanup_push(unlock_mutex,&ift->shared->t_mutex);
 
     ret = do_connect(ifa);
 
-    pthread_mutex_unlock(&ift->shared->t_mutex);
+    pthread_cleanup_pop(1);
 
     if (ret < 0) {
         iface_thread_exit(errno);
@@ -531,7 +576,7 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
     struct if_tcp *newift=NULL;
     pthread_t tid;
     int on=1;
-    sigset_t set,saved;
+    int oldstate;
 
     if ((newifa = malloc(sizeof(iface_t))) == NULL) {
         logerr(errno,catgets(cat,10,28,"malloc failed for %s"),ifa->name);
@@ -590,23 +635,19 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
             newifa->direction=OUT;
             newifa->pair->direction=IN;
             newifa->pair->q=ifa->lists->engine->q;
-            sigemptyset(&set);
-            sigaddset(&set, SIGUSR1);
-            pthread_sigmask(SIG_BLOCK, &set, &saved);
+            pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
             link_to_initialized(newifa->pair);
             pthread_create(&tid,NULL,(void *)start_interface,(void *) newifa->pair);
-            pthread_sigmask(SIG_SETMASK,&saved,NULL);
+            pthread_setcancelstate(oldstate,NULL);
         }
     }
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &set, &saved);
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     link_to_initialized(newifa);
     if (ifa->heartbeat) {
         add_event(EVT_HB,(void *)newifa,0);
     }
     pthread_create(&tid,NULL,(void *)start_interface,(void *) newifa);
-    pthread_sigmask(SIG_SETMASK,&saved,NULL);
+    restore_cancel(oldstate);
     return(newifa);
 }
 

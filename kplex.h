@@ -313,6 +313,8 @@ int link_to_initialized(iface_t *);
 void start_interface(void *);
 iface_t *ifdup(iface_t *);
 void iface_thread_exit(int);
+void unlock_mutex(void *);
+void restore_cancel(int);
 int next_config(FILE *,unsigned int *,char **,char **);
 
 int calcsum(const char *, size_t);

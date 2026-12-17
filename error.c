@@ -19,6 +19,7 @@
 #include <nl_types.h>
 
 extern nl_catd cat;
+void restore_cancel(int);
 
 #define IDENT "kplex"
 
@@ -39,7 +40,10 @@ void logdebug(int err, char *fmt, ...)
     char *str;
     char ebuf[128];
     va_list ap;
+    int oldstate;
 
+    /* Don't let a thread be cancelled holding the stderr or syslog lock */
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     va_start(ap,fmt);
 
     if (facility >= 0) {
@@ -64,13 +68,16 @@ void logdebug(int err, char *fmt, ...)
         fputc('\n',stderr);
     }
     va_end(ap);
+    restore_cancel(oldstate);
     return;
 }
 
 void loginfo(char *fmt, ...)
 {
     va_list ap;
+    int oldstate;
 
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     va_start(ap,fmt);
 
     if (facility >= 0)
@@ -80,6 +87,7 @@ void loginfo(char *fmt, ...)
         fputc('\n',stderr);
     }
     va_end(ap);
+    restore_cancel(oldstate);
     return;
 }
 
@@ -87,7 +95,9 @@ void loginfo(char *fmt, ...)
 void logwarn(char *fmt, ...)
 {
     va_list ap;
+    int oldstate;
 
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     va_start(ap,fmt);
 
     if (facility >= 0) {
@@ -97,6 +107,7 @@ void logwarn(char *fmt, ...)
         fputc('\n',stderr);
     }
     va_end(ap);
+    restore_cancel(oldstate);
     return;
 }
 
@@ -104,7 +115,9 @@ void logerr2(int err, char *fmt, va_list args)
 {
     char *str;
     char ebuf[128];
+    int oldstate;
 
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     if (facility >= 0) {
         if (err && ((str = malloc(strlen(fmt) + 5)) != NULL)) {
             strcpy(str,fmt);
@@ -124,6 +137,7 @@ void logerr2(int err, char *fmt, va_list args)
         }
         fputc('\n',stderr);
     }
+    restore_cancel(oldstate);
     return;
 }
 
