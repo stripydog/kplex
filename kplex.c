@@ -251,6 +251,8 @@ void free_filter(sfilter_t *fptr)
             trptr=rptr->next;
             if (fptr->type == FAILOVER)
                 free_srclist(rptr->info.source);
+            else if (rptr->type == LIMIT)
+                free(rptr->info.limit);
             free(rptr);
         }
 
