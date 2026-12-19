@@ -154,7 +154,7 @@ int ttysetup(int dev,struct termios *otermios_p, int baud, int st)
         ntermios.c_iflag &= ~PARMRK;
 
     /* disable software flow control */
-    ntermios.c_cflag &= ~(IXON | IXOFF | IXANY);
+    ntermios.c_iflag &= ~(IXON | IXOFF | IXANY);
 
     /* CS8 1 Stop bit no parity */
     ntermios.c_cflag &= ~PARENB;
@@ -163,9 +163,13 @@ int ttysetup(int dev,struct termios *otermios_p, int baud, int st)
     ntermios.c_cflag &= ~CSIZE;
     ntermios.c_cflag |= CS8;
 
-    /* Enable receiver (should be a problem for sender) and ignore hardware
-     * flow control */
+    /* Enable receiver and ignore modem control lines */
     ntermios.c_cflag |= (CLOCAL | CREAD);
+
+    /* disable hardware flow control (not POSIX) */
+#ifdef CRTSCTS
+    ntermios.c_cflag &= ~CRTSCTS;
+#endif
 
     /* set baud rate */
     cfsetispeed(&ntermios,baud);

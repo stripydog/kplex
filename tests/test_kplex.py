@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import tty
@@ -1105,6 +1106,36 @@ class Preamble(KplexTestCase):
             if p.returncode == 0:
                 accepted.append(spec)
         self.assertEqual(accepted, [], 'invalid preamble specs accepted')
+
+
+class SerialSetup(KplexTestCase):
+    """Line settings kplex applies to serial devices"""
+
+    def check_flags(self, kind):
+        dev = self.endpoint(kind, 'in')
+        attrs = termios.tcgetattr(dev.slave)
+        attrs[0] |= termios.IXON | termios.IXOFF | termios.IXANY
+        attrs[2] |= termios.HUPCL
+        if hasattr(termios, 'CRTSCTS'):
+            attrs[2] |= termios.CRTSCTS
+        termios.tcsetattr(dev.slave, termios.TCSANOW, attrs)
+        fout = self.endpoint('file', 'out')
+        self.start(dev, fout)
+        self.sync(dev, fout)
+        iflag, _, cflag = termios.tcgetattr(dev.slave)[:3]
+        self.assertEqual(iflag & (termios.IXON | termios.IXOFF | termios.IXANY), 0,
+                         'software flow control left on')
+        if hasattr(termios, 'CRTSCTS'):
+            self.assertEqual(cflag & termios.CRTSCTS, 0,
+                             'hardware flow control left on')
+        self.assertTrue(cflag & termios.HUPCL, 'unrelated flag HUPCL cleared')
+        self.finish()
+
+    def test_serial_flow_control_off(self):
+        self.check_flags(SerialSide)
+
+    def test_pty_slave_flow_control_off(self):
+        self.check_flags('ptyslave')
 
 
 class FileInterface(KplexTestCase):
