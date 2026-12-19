@@ -1138,6 +1138,107 @@ class SerialSetup(KplexTestCase):
         self.check_flags('ptyslave')
 
 
+MSGDIR = os.path.join(HERE, '..', 'msg')
+SRCDIR = os.path.join(HERE, '..')
+CONV_RE = re.compile(r'%(?:%|[-+ #0]*[0-9*]*(?:\.[0-9*]+)?(?:hh|h|ll|l|z|j|t|L)?[diouxXeEfgGcsp])')
+CATLINE_RE = re.compile(r'^(\d+) "((?:[^"\\]|\\.)*)"$')
+CATGETS_RE = re.compile(r'catgets\(\s*cat\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)')
+
+
+def load_catalogue(path):
+    msgs, cur, errors = {}, None, []
+    with open(path, 'rb') as f:
+        raw = f.read()
+    if b'\r' in raw:
+        errors.append('contains CR characters')
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as e:
+        return {}, ['not UTF-8: %s' % e]
+    for n, line in enumerate(text.split('\n'), 1):
+        if not line or line == '$quote "':
+            continue
+        if line.startswith('$set '):
+            cur = int(line.split()[1])
+            continue
+        m = CATLINE_RE.match(line)
+        if not m or cur is None:
+            errors.append('line %d malformed: %s' % (n, line))
+            continue
+        key = (cur, int(m.group(1)))
+        if key in msgs:
+            errors.append('line %d duplicates %s' % (n, key))
+        msgs[key] = m.group(2)
+    return msgs, errors
+
+
+def code_messages():
+    msgs = {}
+    for name in sorted(os.listdir(SRCDIR)):
+        if not name.endswith('.c'):
+            continue
+        with open(os.path.join(SRCDIR, name), encoding='latin-1') as f:
+            for m in CATGETS_RE.finditer(f.read()):
+                text = ''.join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(3)))
+                msgs.setdefault((int(m.group(1)), int(m.group(2))), set()).add(text)
+    return msgs
+
+
+class Catalogues(unittest.TestCase):
+    """Message catalogues in msg/ agree with the code and with each other"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.langs = sorted(os.listdir(MSGDIR))
+        cls.en, errors = load_catalogue(os.path.join(MSGDIR, 'en'))
+        assert not errors, errors
+
+    def test_code_ids_unique(self):
+        dups = {k: v for k, v in code_messages().items() if len(v) > 1}
+        self.assertEqual(dups, {}, 'catgets ids used for different messages')
+
+    def test_english_matches_code(self):
+        bad = []
+        for key, texts in code_messages().items():
+            if self.en.get(key) not in texts:
+                bad.append('%s: code %r, msg/en %r' % (key, sorted(texts), self.en.get(key)))
+        self.assertEqual(bad, [])
+
+    def test_catalogues(self):
+        for lang in self.langs:
+            with self.subTest(lang=lang):
+                msgs, errors = load_catalogue(os.path.join(MSGDIR, lang))
+                self.assertEqual(errors, [])
+                self.assertEqual(sorted(set(self.en) - set(msgs)), [], 'missing messages')
+                self.assertEqual(sorted(set(msgs) - set(self.en)), [], 'unknown messages')
+                bad = []
+                for key in sorted(set(msgs) & set(self.en)):
+                    for what, pat in (('conversions', CONV_RE), ('newlines', re.compile(r'\\n'))):
+                        if pat.findall(msgs[key]) != pat.findall(self.en[key]):
+                            bad.append('%s %s: %r vs %r' % (key, what, msgs[key], self.en[key]))
+                self.assertEqual(bad, [])
+
+    def test_catalogue_used_at_runtime(self):
+        if not shutil.which('gencat'):
+            self.skipTest('gencat not found')
+        if not os.access(KPLEX, os.X_OK):
+            self.skipTest('kplex binary not found')
+        tmp = tempfile.mkdtemp(prefix='kpt')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for lang in self.langs:
+            with self.subTest(lang=lang):
+                cat = os.path.join(tmp, lang + '.cat')
+                p = subprocess.run(['gencat', cat, os.path.join(MSGDIR, lang)],
+                                   capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                msgs, _ = load_catalogue(os.path.join(MSGDIR, lang))
+                env = dict(os.environ, NLSPATH=cat, LANG='C', LC_ALL='C')
+                p = subprocess.run([KPLEX, '-f', '-', 'file:direction=in,filename=/dev/null,bogus=1'],
+                                   capture_output=True, env=env, timeout=TIMEOUT)
+                expected = msgs[(4, 19)].replace('\\n', '\n') % 'bogus'
+                self.assertIn(expected.encode('utf-8'), p.stderr)
+
+
 class FileInterface(KplexTestCase):
 
     def test_regular_file_to_file(self):

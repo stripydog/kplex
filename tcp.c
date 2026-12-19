@@ -487,7 +487,7 @@ void write_tcp(struct iface *ifa)
                 if (reconnect(ifa,err) <  0) {
                     if (ifa->pair)
                         ((struct if_tcp *) ifa->pair->info)->fd=-1;
-                    logerr(errno,catgets(cat,10,23,
+                    logerr(errno,catgets(cat,10,22,
                             "Failed to reconnect tcp connection"));
                     done++;
                 }

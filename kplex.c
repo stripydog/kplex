@@ -919,7 +919,7 @@ void iface_destroy(void *ifptr)
     DEBUG(3,catgets(cat,2,37,"Cleaning up data for exiting %s %s %s id %x"),
             (ifa->direction == IN)?catgets(cat,2,38,"input"):
             catgets(cat,2,39,"output"),(ifa->id & IDMINORBITS)?
-            catgets(cat,2,40,"connection"):catgets(cat,2,41,"interface"),
+            catgets(cat,2,41,"connection"):catgets(cat,2,40,"interface"),
             ifa->name,ifa->id);
     if (ifa->heartbeat && ifa->q) {
         stop_heartbeat(ifa);
@@ -1835,7 +1835,7 @@ int main(int argc, char ** argv)
     }
 
     if (name2id(engine->ofilter)) {
-        logerr(0,catgets(cat,2,29,
+        logerr(0,catgets(cat,2,28,
                 "Failed to translate interface names to IDs"));
         timetodie++;
     }

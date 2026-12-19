@@ -245,7 +245,7 @@ struct iface *init_mcast(struct iface *ifa)
             break;
 
     if (!aptr) {
-        logerr(0,catgets(cat,6,11,"No Suitable address found for %s/%s"),host,
+        logerr(0,catgets(cat,6,11,"No suitable address found for %s/%s"),host,
                 service);
         freeaddrinfo(abase);
         return(NULL);
