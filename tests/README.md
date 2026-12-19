@@ -17,9 +17,11 @@ only) and run on macOS and Linux.
 | `FileInterface` | Regular files, stdin/stdout, `eol=`, `append=`, configuration file. |
 | `TagBlocks` | Input TAG blocks stripped (single, chained, escaped, all parameter codes, TAG-only lines, over-long blocks). Output `srctag=yes/input/no`, `timestamp=s/ms`, combined blocks, TAG checksums, and TAG output on every output type. |
 | `Filters` | `ifilter`/`ofilter` allow, deny and limit rules, wildcards, `all`, rule order, `%source` rules, proprietary and `!AIVDM` sentences, filters on bi-directional interfaces, tcp server connections inheriting filters, invalid filter specs. |
+| `Preamble` | `preamble=` on serial and slave pty interfaces for each direction (sent before any data, write access on input-only interfaces), escape sequences, tcp client preamble, and rejection of invalid preambles and of `preamble=` on master ptys and other types. |
 
-Serial, gofree and the deprecated broadcast, bcast, multicast and mcast
-interface types are not tested.
+Gofree and the deprecated broadcast, bcast, multicast and mcast interface
+types are not tested. Serial interfaces are tested only through `Preamble`,
+using a pty in place of a serial device.
 
 ## Valgrind
 

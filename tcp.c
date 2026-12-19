@@ -54,40 +54,13 @@ void cleanup_tcp(iface_t *ifa)
             free(ift->shared->port);
         if (ift->shared->host)
             free(ift->shared->host);
-        if (ift->shared->preamble) {
-            free((void *) ift->shared->preamble->string);
-            free((void *) ift->shared->preamble);
-        }
+        free_preamble(ift->shared->preamble);
         pthread_mutex_destroy(&ift->shared->t_mutex);
         pthread_cond_destroy(&ift->shared->fv);
         free(ift->shared);
     }
 
     close(ift->fd);
-}
-
-/*
- * Send a preamble string (if defined)
- * Args: Pointer to an if_tcp structure, pointer to tcp_preamble structure
- * Returns: 0 on success, -1 on error
- * Side effects: Preamble string written to the interface's file descriptor
- */
-int do_preamble(struct if_tcp *ift, struct tcp_preamble *preamble)
-{
-    size_t towrite;
-    ssize_t n;
-
-    if (preamble == NULL) {
-        if (ift->shared == NULL || ift->shared->preamble == NULL)
-            return (-1);
-        preamble=ift->shared->preamble;
-    }
-
-    for (towrite=preamble->len;towrite;towrite-=n) {
-        if ((n=write(ift->fd,preamble->string,towrite)) < 0)
-            return(-1);
-    }
-    return(0);
 }
 
 /*
@@ -213,7 +186,7 @@ int do_connect(iface_t *ifa)
             }
             /* do preamble */
             if (ift->shared->preamble)
-                do_preamble(ift,NULL);
+                do_preamble(ift->fd,ift->shared->preamble);
 
             DEBUG(3,catgets(cat,10,26,"%s: connected"),
                     ifa->name);
@@ -687,121 +660,13 @@ void tcp_server(iface_t *ifa)
     iface_thread_exit(errno);
 }
 
-struct tcp_preamble *parse_preamble(const char * val)
-{
-    const unsigned char *optr = (unsigned char *) val;
-    unsigned char *ptr;
-    unsigned char prebuf[MAXPREAMBLE];
-    int count,tval,i;
-    struct tcp_preamble *preamble;
-
-    for (count=0,ptr=prebuf;*optr && count < MAXPREAMBLE;count++,optr++) {
-        if (*optr == '\\') {
-            switch (*(++optr)) {
-            case 'a':
-                *ptr++ = '\a';
-                break;
-            case 'b':
-                *ptr++ = '\b';
-                break;
-            case 'f':
-                *ptr++ = '\f';
-                break;
-            case 'n':
-                *ptr++ = '\n';
-                break;
-            case 'r':
-                *ptr++ = '\r';
-                break;
-            case 't':
-                *ptr++ ='\t';
-                break;
-            case 'v':
-                *ptr++ = '\v';
-                break;
-            case '\'':
-                *ptr++ =  '\'';
-                break;
-            case '\"':
-                *ptr++ =  '\"';
-                break;
-            case '?':
-                *ptr++ =  '?';
-                break;
-            case 'x':
-                for (i=0,tval=0;i<2;i++) {
-                    if (*++optr == '\0')
-                        return(NULL);
-                    tval<<=4;
-                    if (*optr >= '0' && *optr <= '9')
-                        tval += *optr - '0';
-                    else if (*optr >= 'a' && *optr <= 'f')
-                        tval += (*optr - 'a' + 10);
-                    else if (*optr >= 'A' && *optr <= 'F')
-                        tval += (*optr - 'A' + 10);
-                    else
-                        return(NULL);
-                }
-                *ptr++=(unsigned char) tval;
-                break;
-            case '\0':
-                return(NULL);
-            default:
-                for (i=0,tval=0;i<3;i++) {
-                    if (i) {
-                        ++optr;
-                        tval <<=3;
-                    }
-                    if (*optr >= '0' && *optr <= '7')
-                        tval += (*optr - '0');
-                    else if (i == 0) {
-                        *ptr++ = *optr;
-                        break;
-                    } else
-                        return(NULL);
-                }
-                if (i == 3) {
-                    if (tval < 512)
-                        *ptr++ = (unsigned char) tval;
-                    else
-                        return(NULL);
-                }
-                break;
-            }
-        } else
-            *ptr++=*optr;
-    }
-    if (count == MAXPREAMBLE) {
-        logerr(0,catgets(cat,10,34,
-                "Specified preamble is too long: Max %d chars"),MAXPREAMBLE);
-        return(0);
-    }
-
-    if ((preamble = (struct tcp_preamble *)
-            malloc(sizeof(struct tcp_preamble))) == NULL) {
-        logerr(errno,catgets(cat,10,35,
-                "Failed to allocate memory for preamble"));
-        return(NULL);
-    }
-    if ((preamble->string=(unsigned char *) malloc(count)) == NULL) {
-        logerr(errno,catgets(cat,10,36,
-                "Failed to allocate memory for preamble string"));
-        if (preamble)
-            free(preamble);
-        return(NULL);
-    }
-    memcpy(preamble->string,prebuf,count);
-    preamble->len=(size_t) count;
-    return(preamble);
-}
-
 iface_t *init_tcp(iface_t *ifa)
 {
     struct if_tcp *ift;
     char *host,*port,*eptr=NULL;
     struct addrinfo hints,*connection,*abase;
     struct servent *svent;
-    struct tcp_preamble *preamble=NULL;
+    struct preamble *preamble=NULL;
     int err;
     int on=1,off=0;
     char *conntype = "c";
@@ -1008,8 +873,7 @@ iface_t *init_tcp(iface_t *ifa)
         if (preamble) {
             logerr(0,catgets(cat,10,61,
                     "preamble option not valid for servers"));
-            free(preamble->string);
-            free(preamble);
+            free_preamble(preamble);
             return(NULL);
         }
 
@@ -1147,11 +1011,9 @@ iface_t *init_tcp(iface_t *ifa)
     if (*conntype == 'c') {
         if (connection) {
             if (preamble) {
-                do_preamble(ift,preamble);
-                if (ift->shared == NULL) {
-                    free(preamble->string);
-                    free(preamble);
-                }
+                do_preamble(ift->fd,preamble);
+                if (ift->shared == NULL)
+                    free_preamble(preamble);
             }
             ifa->read=do_read;
             ifa->write=write_tcp;
