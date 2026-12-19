@@ -5,8 +5,8 @@ rm -rf $VDIR
 mkdir $VDIR
 make clean
 echo "#define VERSION \"$VERSION\"" > version.h
-cp * $VDIR
-rm $VDIR/release $VDIR/base_version
+cp -R * $VDIR
+rm -rf $VDIR/release $VDIR/base_version $VDIR/tests/__pycache__
 echo "/^all:/s/version //
 +1,/^kplex:/-2d
 $
