@@ -27,6 +27,16 @@ if required. It does not create a configuration file.  The file "kplex.conf.ex"
 can be used as a starting point to create your own configuration file using the
 information contained in this README file.
 
+By default kplex is built and installed with English messages only.  To also
+install translated messages, set LANGS to a list of languages or to "all":
+make LANGS="fr de"
+make LANGS="fr de" install
+Translations are in the "msg" directory: Catalan (ca), Dutch (nl), English (en),
+French (fr), German (de) and Spanish (es), using the European forms of each
+language.  Building them requires gencat.  kplex picks a language from the
+LANG environment variable, falling back to English if no catalogue is
+installed for it.
+
 "make uninstall" will remove the kplex binary.  If you specified a non-standard
 installation location using BINDIR, specify it again for the uninstall target.
 

@@ -18,6 +18,7 @@ only) and run on macOS and Linux.
 | `TagBlocks` | Input TAG blocks stripped (single, chained, escaped, all parameter codes, TAG-only lines, over-long blocks). Output `srctag=yes/input/no`, `timestamp=s/ms`, combined blocks, TAG checksums, and TAG output on every output type. |
 | `Filters` | `ifilter`/`ofilter` allow, deny and limit rules, wildcards, `all`, rule order, `%source` rules, proprietary and `!AIVDM` sentences, filters on bi-directional interfaces, tcp server connections inheriting filters, invalid filter specs. |
 | `Preamble` | `preamble=` on serial and slave pty interfaces for each direction (sent before any data, write access on input-only interfaces), escape sequences, tcp client preamble, and rejection of invalid preambles and of `preamble=` on master ptys and other types. |
+| `Catalogues` | Message catalogues in `msg/`: catgets ids are unique in the code, `msg/en` matches the code, every catalogue has the same messages as `msg/en` with the same printf conversions and newlines, and each compiles with `gencat` and is used by kplex at run time (skipped without `gencat`). |
 | `SerialSetup` | Serial and slave pty interfaces turn off software and hardware flow control without clearing unrelated line settings. |
 
 Gofree and the deprecated broadcast, bcast, multicast and mcast interface
