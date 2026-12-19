@@ -1011,6 +1011,102 @@ class TcpReconnect(KplexTestCase):
         self.run_reconnects('both')
 
 
+class SerialSide(PtySlaveSide):
+    """A serial interface on a pty the test creates"""
+
+    def pre(self):
+        super().pre()
+        self.spec = 'serial:' + self.opts('filename=' + os.ttyname(self.slave),
+                                          'baud=38400')
+
+
+def received(ep):
+    with ep.collector.cond:
+        return ''.join(ep.collector.raw) + ep.collector.buf.decode('latin-1')
+
+
+class Preamble(KplexTestCase):
+    """Issue #53"""
+
+    START = r'$GPS_START\r\n'
+
+    def check_preamble(self, kind, direction):
+        dev = self.endpoint(kind, direction, 'preamble=' + self.START)
+        other = self.endpoint('file', 'out' if direction == 'in' else 'in')
+        self.start(dev, other)
+        self.assertTrue(dev.collector.wait_for(lambda ls: ls, TIMEOUT),
+                        'no preamble\n' + self.kp.describe())
+        if direction == 'in':
+            self.transfer(dev, other)
+            self.assertEqual(received(dev), '$GPS_START\r\n')
+        else:
+            self.transfer(other, dev, expected=['$GPS_START'] + PAYLOAD)
+        self.finish()
+
+    def test_serial_in(self):
+        self.check_preamble(SerialSide, 'in')
+
+    def test_serial_out(self):
+        self.check_preamble(SerialSide, 'out')
+
+    def test_pty_slave_in(self):
+        self.check_preamble('ptyslave', 'in')
+
+    def test_pty_slave_out(self):
+        self.check_preamble('ptyslave', 'out')
+
+    def test_pty_slave_both(self):
+        dev = self.endpoint('ptyslave', 'both', 'preamble=' + self.START)
+        fin = self.endpoint('file', 'in')
+        fout = self.endpoint('file', 'out')
+        self.start(dev, fin, fout)
+        self.transfer(dev, fout)
+        self.transfer(fin, dev, expected=['$GPS_START'] + PAYLOAD)
+        self.finish()
+
+    def test_escapes(self):
+        dev = self.endpoint('ptyslave', 'in', r'preamble=\x24A\tB\044\\\r\n')
+        fout = self.endpoint('file', 'out')
+        self.start(dev, fout)
+        self.assertTrue(dev.collector.wait_for(lambda ls: ls, TIMEOUT))
+        self.assertEqual(received(dev), '$A\tB$\\\r\n')
+        self.finish()
+
+    def test_tcp_client(self):
+        dev = self.endpoint('tcpclient', 'in', 'preamble=' + self.START)
+        fout = self.endpoint('file', 'out')
+        self.start(dev, fout)
+        self.assertTrue(dev.collector.wait_for(lambda ls: ls, TIMEOUT))
+        self.transfer(dev, fout)
+        self.assertEqual(received(dev), '$GPS_START\r\n')
+        self.finish()
+
+    def test_invalid_rejected(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        name = os.ttyname(slave)
+        link = self.tmpfile('pty')
+        out = self.tmpfile('out')
+        accepted = []
+        for spec in ['pty:mode=master,filename=%s,preamble=X' % link,
+                     'pty:mode=slave,filename=%s,preamble=X,preamble=Y' % name,
+                     'serial:filename=%s,preamble=X,preamble=Y' % name,
+                     'serial:filename=%s,preamble=\\x2' % name,
+                     'serial:filename=%s,preamble=\\x2g' % name,
+                     'serial:filename=%s,preamble=\\777' % name,
+                     'serial:filename=%s,preamble=X\\' % name,
+                     'serial:filename=%s,preamble=%s' % (name, 'X' * 1024),
+                     'udp:direction=in,preamble=X',
+                     'file:direction=in,filename=/dev/null,preamble=X']:
+            p = subprocess.run([KPLEX, '-f', '-', spec,
+                                'file:direction=out,filename=' + out],
+                               capture_output=True, timeout=TIMEOUT)
+            if p.returncode == 0:
+                accepted.append(spec)
+        self.assertEqual(accepted, [], 'invalid preamble specs accepted')
+
+
 class FileInterface(KplexTestCase):
 
     def test_regular_file_to_file(self):

@@ -299,6 +299,7 @@ struct iface *init_serial (struct iface *ifa)
     int ret;
     struct kopts *opt;
     int qsize=DEFSERIALQSIZE;
+    struct preamble *preamble=NULL;
     
     for(opt=ifa->options;opt;opt=opt->next) {
         if (!strcasecmp(opt->var,"filename"))
@@ -340,6 +341,16 @@ struct iface *init_serial (struct iface *ifa)
                         opt->val);
                 return(NULL);
             }
+        } else if (!strcasecmp(opt->var,"preamble")) {
+            if (preamble) {
+                logerr(0,catgets(cat,8,45,"Can only specify preamble once"));
+                return(NULL);
+            }
+            if ((preamble=parse_preamble(opt->val)) == NULL) {
+                logerr(0,catgets(cat,8,46,"Could not parse preamble %s"),
+                        opt->val);
+                return(NULL);
+            }
         } else  {
             logerr(0,catgets(cat,8,17,"unknown interface option %s"),opt->var);
             return(NULL);
@@ -353,7 +364,8 @@ struct iface *init_serial (struct iface *ifa)
     }
 
     /* Open interface or die */
-    if ((ifs->fd=ttyopen(devname,ifa->direction)) < 0) {
+    if ((ifs->fd=ttyopen(devname,(preamble && ifa->direction == IN)?
+            BOTH:ifa->direction)) < 0) {
         return(NULL);
     }
     DEBUG(3,catgets(cat,8,18,"%s: opened serial device %s for %s"),ifa->name,
@@ -374,6 +386,16 @@ struct iface *init_serial (struct iface *ifa)
     }
     ifs->saved=1;
     ifs->slavename=NULL;
+
+    if (preamble) {
+        ret=do_preamble(ifs->fd,preamble);
+        free_preamble(preamble);
+        if (ret < 0) {
+            logerr(errno,catgets(cat,8,48,"Failed to send preamble to %s"),
+                    ifa->name);
+            return(NULL);
+        }
+    }
 
     /* Assign pointers to read, write and cleanup routines */
     ifa->read=do_read;
@@ -427,6 +449,7 @@ struct iface *init_pty (struct iface *ifa)
     gid_t gid=-1;
     struct stat statbuf;
     char slave[PATH_MAX];
+    struct preamble *preamble=NULL;
 
     for(opt=ifa->options;opt;opt=opt->next) {
         if (!strcasecmp(opt->var,"mode")) {
@@ -495,6 +518,16 @@ struct iface *init_pty (struct iface *ifa)
                         opt->val);
                 return(NULL);
             }
+        } else if (!strcasecmp(opt->var,"preamble")) {
+            if (preamble) {
+                logerr(0,catgets(cat,8,45,"Can only specify preamble once"));
+                return(NULL);
+            }
+            if ((preamble=parse_preamble(opt->val)) == NULL) {
+                logerr(0,catgets(cat,8,46,"Could not parse preamble %s"),
+                        opt->val);
+                return(NULL);
+            }
         } else {
             logerr(0,catgets(cat,8,32,"Unknown interface option %s"),opt->var);
             return(NULL);
@@ -510,6 +543,12 @@ struct iface *init_pty (struct iface *ifa)
     ifs->slavename=NULL;
 
     if (*master != 's') {
+        if (preamble) {
+            logerr(0,catgets(cat,8,47,
+                    "preamble option not valid for master mode pty"));
+            free_preamble(preamble);
+            return(NULL);
+        }
         if (openpty(&ifs->fd,&slavefd,slave,NULL,NULL) < 0) {
             logerr(errno,catgets(cat,8,33,"Error opening pty"));
             return(NULL);
@@ -572,7 +611,8 @@ struct iface *init_pty (struct iface *ifa)
                     "Must Specify a filename for slave mode pty"));
             return(NULL);
         }
-        if ((ifs->fd=ttyopen(devname,ifa->direction)) < 0) {
+        if ((ifs->fd=ttyopen(devname,(preamble && ifa->direction == IN)?
+                BOTH:ifa->direction)) < 0) {
             return(NULL);
         }
         DEBUG(3,catgets(cat,8,43,"%s: opened pty slave %s for %s"),ifa->name,
@@ -592,6 +632,16 @@ struct iface *init_pty (struct iface *ifa)
         return(NULL);
     }
     ifs->saved=1;
+
+    if (preamble) {
+        ret=do_preamble(ifs->fd,preamble);
+        free_preamble(preamble);
+        if (ret < 0) {
+            logerr(errno,catgets(cat,8,48,"Failed to send preamble to %s"),
+                    ifa->name);
+            return(NULL);
+        }
+    }
 
     ifa->read=do_read;
     ifa->readbuf=read_serial;
