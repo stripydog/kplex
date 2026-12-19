@@ -335,7 +335,7 @@ struct iface *init_serial (struct iface *ifa)
 #endif
             else {
                 logerr(0,catgets(cat,8,15,
-                        "Unsupported baud rate \'%s\' in interface specification '\%s\'"),
+                        "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
                         opt->val,devname);
                 return(NULL);
             }
@@ -363,7 +363,7 @@ struct iface *init_serial (struct iface *ifa)
 
     /* Allocate serial specific data storage */
     if ((ifs = malloc(sizeof(struct if_serial))) == NULL) {
-        logerr(errno,catgets(cat,8,17,"Could not allocate memory"));
+        logerr(errno,catgets(cat,8,18,"Could not allocate memory"));
         return(NULL);
     }
 
@@ -372,7 +372,7 @@ struct iface *init_serial (struct iface *ifa)
             BOTH:ifa->direction)) < 0) {
         return(NULL);
     }
-    DEBUG(3,catgets(cat,8,18,"%s: opened serial device %s for %s"),ifa->name,
+    DEBUG(3,catgets(cat,8,19,"%s: opened serial device %s for %s"),ifa->name,
             devname,(ifa->direction==IN)?catgets(cat,8,20,"input"):
             (ifa->direction==OUT)?catgets(cat,8,21,"output"):
             catgets(cat,8,22,"input/output"));
@@ -512,7 +512,7 @@ struct iface *init_pty (struct iface *ifa)
                 baud=B115200;
             else {
                 logerr(0,catgets(cat,8,15,
-                        "Unsupported baud rate \'%s\' in interface specification '\%s\'"),
+                        "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
                         opt->val,devname);
                 return(NULL);
             }
