@@ -228,6 +228,7 @@ $set 8 serial.c
 46 "Could not parse preamble %s"
 47 "preamble option not valid for master mode pty"
 48 "Failed to send preamble to %s"
+49 "Must specify a filename for a serial interface"
 $set 9 lookup.c
 1 "namelookup: NULL pointer passed"
 2 "%s used as name for more than one interface"

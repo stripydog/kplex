@@ -228,6 +228,7 @@ $set 8 serial.c
 46 "No se ha podido analizar el preámbulo %s"
 47 "La opción preamble no es válida para un pty en modo master"
 48 "No se ha podido enviar el preámbulo a %s"
+49 "Debe especificarse un nombre de fichero para una interfaz serie"
 $set 9 lookup.c
 1 "namelookup: se ha pasado un puntero NULL"
 2 "%s se usa como nombre de más de una interfaz"

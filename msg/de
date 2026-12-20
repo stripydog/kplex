@@ -228,6 +228,7 @@ $set 8 serial.c
 46 "Präambel %s konnte nicht eingelesen werden"
 47 "Option preamble ist für ein pty im Modus master nicht zulässig"
 48 "Präambel konnte nicht an %s gesendet werden"
+49 "Für eine serielle Schnittstelle muss ein Dateiname angegeben werden"
 $set 9 lookup.c
 1 "namelookup: NULL-Zeiger übergeben"
 2 "%s wird als Name für mehr als eine Schnittstelle verwendet"

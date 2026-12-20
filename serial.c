@@ -296,7 +296,7 @@ void write_serial(struct iface *ifa)
  */
 struct iface *init_serial (struct iface *ifa)
 {
-    char *devname;
+    char *devname=NULL;
     struct if_serial *ifs;
     int baud=B4800;        /* Default for NMEA 0183. AIS will need
                    explicit baud rate specification */
@@ -336,7 +336,7 @@ struct iface *init_serial (struct iface *ifa)
             else {
                 logerr(0,catgets(cat,8,15,
                         "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
-                        opt->val,devname);
+                        opt->val,ifa->name);
                 return(NULL);
             }
         } else if (!strcasecmp(opt->var,"qsize")) {
@@ -359,6 +359,13 @@ struct iface *init_serial (struct iface *ifa)
             logerr(0,catgets(cat,8,17,"unknown interface option %s"),opt->var);
             return(NULL);
         }
+    }
+
+    if (!devname) {
+        logerr(0,catgets(cat,8,49,
+                "Must specify a filename for a serial interface"));
+        free_preamble(preamble);
+        return(NULL);
     }
 
     /* Allocate serial specific data storage */
@@ -513,7 +520,7 @@ struct iface *init_pty (struct iface *ifa)
             else {
                 logerr(0,catgets(cat,8,15,
                         "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
-                        opt->val,devname);
+                        opt->val,ifa->name);
                 return(NULL);
             }
         } else if (!strcasecmp(opt->var,"qsize")) {
