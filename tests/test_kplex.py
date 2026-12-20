@@ -1295,6 +1295,19 @@ class FileInterface(KplexTestCase):
             self.assertEqual(f.read().splitlines(),
                              [l for l in PAYLOAD if l != DBT])
 
+    def test_config_quotes_and_trailing_space(self):
+        """Quoted values and trailing white space were rejected (KPLEX-9)"""
+        inp, outp = self.tmpfile('in'), self.tmpfile('out')
+        with open(inp, 'w') as f:
+            f.write(''.join(l + '\n' for l in PAYLOAD))
+        self.start(config='[file]\ndirection=in \t\nfilename="%s"\n'
+                   "[file]\ndirection = 'out'  # comment\nfilename=%s\t\n"
+                   % (inp, outp))
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        with open(outp) as f:
+            self.assertEqual(f.read().splitlines(), PAYLOAD)
+
 
 class LogFacility(KplexTestCase):
     """logto=localN was always rejected (KPLEX-14)"""
