@@ -115,9 +115,10 @@ int establish_keepalive(struct if_tcp *ift)
         if ((setsockopt(ift->fd,SOL_SOCKET,SO_SNDTIMEO,&ift->shared->tv,
                     sizeof(ift->shared->tv)) < 0) || (setsockopt(ift->fd,
                     SOL_SOCKET,SO_SNDBUF,&ift->shared->sndbuf,
-                    sizeof(ift->shared->sndbuf)) <0))
+                    sizeof(ift->shared->sndbuf)) <0)) {
             logerr(errno,catgets(cat,10,5,"Could not set tcp send timeout"));
-                err=-1;
+            err=-1;
+        }
     }
     return(err);
 }
