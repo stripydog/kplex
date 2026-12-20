@@ -1296,6 +1296,29 @@ class FileInterface(KplexTestCase):
                              [l for l in PAYLOAD if l != DBT])
 
 
+class LogFacility(KplexTestCase):
+    """logto=localN was always rejected (KPLEX-14)"""
+
+    def run_logto(self, fac, rc):
+        self.start('file:direction=in,filename=/dev/null',
+                   'file:direction=out,filename=/dev/null',
+                   options=['logto=' + fac])
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=rc)
+        return self.kp.stderr()
+
+    def test_local_facilities_accepted(self):
+        for fac in ('local0', 'LOCAL7', 'daemon'):
+            with self.subTest(fac=fac):
+                self.run_logto(fac, 0)
+
+    def test_bad_local_facilities_rejected(self):
+        for fac in ('local8', 'localx', 'local', 'local00'):
+            with self.subTest(fac=fac):
+                self.assertIn("Unknown log facility '%s'" % fac,
+                              self.run_logto(fac, 1))
+
+
 class TagBlocks(KplexTestCase):
 
     def parse_tag(self, line):
