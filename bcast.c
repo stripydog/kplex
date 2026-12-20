@@ -98,7 +98,8 @@ void cleanup_bcast(iface_t *ifa)
 {
     struct if_bcast *ifb = (struct if_bcast *) ifa->info;
 
-    close(ifb->fd);
+    if (ifb->fd >= 0)
+        close(ifb->fd);
 
     /* We could remove outgoing interfaces from the ignore list here, but
      * we'd have to check they weren't in use by some other interface */
@@ -227,6 +228,9 @@ struct iface *init_bcast(struct iface *ifa)
         return(NULL);
     }
     memset(ifb,0,sizeof(struct if_bcast));
+    ifb->fd=-1;
+    ifa->info = (void *) ifb;
+    ifa->cleanup=cleanup_bcast;
 
 #if 0
     if (pthread_once(&bcast_init,init_bcast_lock) != 0 ||
@@ -392,6 +396,8 @@ struct iface *init_bcast(struct iface *ifa)
         /* Tack on new address if not a duplicate */
         if (*igpp == NULL)
             *igpp=newig;
+        else
+            free(newig);
 #if 0
         pthread_rwlock_unlock(&sysaddr_lock);
 #endif
@@ -406,8 +412,6 @@ struct iface *init_bcast(struct iface *ifa)
     ifa->write=write_bcast;
     ifa->read=do_read;
     ifa->readbuf=read_bcast;
-    ifa->cleanup=cleanup_bcast;
-    ifa->info = (void *) ifb;
     if (ifa->direction == BOTH) {
         if ((ifa->next=ifdup(ifa)) == NULL) {
             logerr(0,catgets(cat,3,21,"Interface duplication failed"));
@@ -435,5 +439,6 @@ struct iface *init_bcast(struct iface *ifa)
 
     }
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }

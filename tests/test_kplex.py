@@ -1174,8 +1174,7 @@ class SerialSetup(KplexTestCase):
         self.check_flags('ptyslave')
 
     def start_fails(self, spec, message):
-        self.start(spec, 'file:direction=out,filename=/dev/null',
-                   leak_check=False)    # failed interfaces leak (KPLEX-17)
+        self.start(spec, 'file:direction=out,filename=/dev/null')
         self.assertIsNotNone(self.kp.wait())
         self.finish(expect_rc=1)
         self.assertIn(message, self.kp.stderr())
@@ -1337,8 +1336,7 @@ class FileInterface(KplexTestCase):
     def test_filenamex_percent_at_limit(self):
         """A %% at the end of a 256 byte filenamex overflowed (KPLEX-8)"""
         self.start('file:direction=in,filename=/dev/null',
-                   'file:direction=out,filenamex=/' + 'a' * 254 + '%%',
-                   leak_check=False)    # failed interfaces leak (KPLEX-17)
+                   'file:direction=out,filenamex=/' + 'a' * 254 + '%%')
         self.assertIsNotNone(self.kp.wait())
         self.finish(expect_rc=1)
         self.assertIn('Failed to expand filenamex', self.kp.stderr())
@@ -1427,6 +1425,39 @@ class ConfigLeaks(KplexTestCase):
     def test_repeated_name(self):
         out, = self.file_run([([GGA], '')], ['name=a,name=b'])
         self.assertEqual(out, [GGA])
+
+
+class InitFailureLeaks(KplexTestCase):
+    """Interfaces that failed to initialise leaked (KPLEX-21)"""
+
+    def failing_specs(self):
+        return (
+            'file:direction=out,name=dut,ofilter=-all,filename=/nonexistent/out',
+            'serial:direction=in,name=dut,filename=/nonexistent',
+            'pty:mode=slave,direction=in,name=dut',
+            'tcp:mode=client,direction=out,name=dut,address=127.0.0.1,port=%d'
+            % free_port(),
+            'udp:direction=in,name=dut,address=127.0.0.1,type=multicast',
+            'gofree:direction=in,name=dut,device=nosuchif0',
+            'multicast:direction=in,name=dut,group=127.0.0.1,port=%d'
+            % free_port(socket.SOCK_DGRAM),
+            'broadcast:direction=out,name=dut,device=nosuchif0',
+        )
+
+    def test_failed_start(self):
+        for spec in self.failing_specs():
+            with self.subTest(spec=spec):
+                self.start('file:direction=in,filename=/dev/null', spec)
+                self.assertIsNotNone(self.kp.wait())
+                self.finish(expect_rc=1)
+
+    def test_optional_failure_keeps_running(self):
+        src = self.endpoint('file', 'in')
+        dst = self.endpoint('file', 'out')
+        self.start(src, 'file:direction=out,optional=yes,ofilter=-all,'
+                   'filename=/nonexistent/out', dst)
+        self.transfer(src, dst)
+        self.finish()
 
 
 class TagBlocks(KplexTestCase):

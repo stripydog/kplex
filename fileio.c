@@ -305,6 +305,7 @@ iface_t *init_file (iface_t *ifa)
     ifc->qsize=DEFQSIZE;
     ifc->fd=-1;
     ifa->info = (void *) ifc;
+    ifa->cleanup=cleanup_file;
 
     for(opt=ifa->options;opt;opt=opt->next) {
         if (!strcasecmp(opt->var,"filename")) {
@@ -484,23 +485,21 @@ iface_t *init_file (iface_t *ifa)
     }
 
     free_options(ifa->options);
+    ifa->options=NULL;
 
     ifa->write=write_file;
     ifa->read=file_read_wrapper;
     ifa->readbuf=read_file;
-    ifa->cleanup=cleanup_file;
 
     if (ifa->direction != IN && ifc->fd >= 0)
         if (init_q(ifa, ifc->qsize)< 0) {
             logerr(0,catgets(cat,4,34,"Could not create queue"));
-            cleanup_file(ifa);
             return(NULL);
         }
 
     if (ifa->direction == BOTH) {
         if ((ifa->next=ifdup(ifa)) == NULL) {
             logerr(0,catgets(cat,4,35,"Interface duplication failed"));
-            cleanup_file(ifa);
             return(NULL);
         }
         ifa->direction=OUT;

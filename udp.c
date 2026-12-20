@@ -77,7 +77,7 @@ void cleanup_udp(iface_t *ifa)
 {
     struct if_udp *ifu = (struct if_udp *) ifa->info;
 
-    if (ifu->type == UDP_MULTICAST && ifa->direction == IN) {
+    if (ifu->type == UDP_MULTICAST && ifa->direction == IN && ifu->fd >= 0) {
         if (ifu->addr.ss_family == AF_INET) {
             if (setsockopt(ifu->fd,IPPROTO_IP,IP_DROP_MEMBERSHIP,
                     &ifu->mr.ipmr,sizeof(struct ip_mreq)) < 0)
@@ -94,7 +94,8 @@ void cleanup_udp(iface_t *ifa)
         free(ifu->coalesce);
 
     /* iomutex should be locked in the cleanup routine */
-    close(ifu->fd);
+    if (ifu->fd >= 0)
+        close(ifu->fd);
 }
 
 /*
@@ -384,6 +385,9 @@ struct iface *init_udp(struct iface *ifa)
     }
 
     memset(ifu,0,sizeof(struct if_udp));
+    ifu->fd=-1;
+    ifa->info = (void *) ifu;
+    ifa->cleanup=cleanup_udp;
     memset(&laddr,0,sizeof(struct sockaddr_storage));
     memset(&srcaddr,0,sizeof(srcaddr));
     sa=(struct sockaddr *)&ifu->addr;
@@ -700,8 +704,10 @@ struct iface *init_udp(struct iface *ifa)
         ifap=NULL;
 
     } else {
-        if (ifap)
+        if (ifap) {
             freeifaddrs(ifap);
+            ifap=NULL;
+        }
         if (ifu->type == UDP_MULTICAST) {
             if (ifu->addr.ss_family == AF_INET) {
                 ifu->mr.ipmr.imr_interface.s_addr=INADDR_ANY;
@@ -840,8 +846,6 @@ struct iface *init_udp(struct iface *ifa)
     ifa->write=write_udp;
     ifa->read=do_read;
     ifa->readbuf=read_udp;
-    ifa->cleanup=cleanup_udp;
-    ifa->info = (void *) ifu;
     if (ifa->direction == BOTH) {
         if (ifu->type == UDP_MULTICAST) {
             if (setsockopt(ifu->fd,
@@ -939,5 +943,6 @@ struct iface *init_udp(struct iface *ifa)
     }
 
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }

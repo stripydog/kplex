@@ -85,7 +85,15 @@ void cleanup_serial(iface_t *ifa)
             free(ifs->slavename);
         }
     }
-    close(ifs->fd);
+    if (ifs->fd >= 0)
+        close(ifs->fd);
+}
+
+/* Free what init_serial() or init_pty() hasn't handed to its interface */
+static struct iface *serial_init_failed(struct preamble *preamble)
+{
+    free_preamble(preamble);
+    return(NULL);
 }
 
 /*
@@ -337,47 +345,51 @@ struct iface *init_serial (struct iface *ifa)
                 logerr(0,catgets(cat,8,15,
                         "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
                         opt->val,ifa->name);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else if (!strcasecmp(opt->var,"qsize")) {
             if (!(qsize=atoi(opt->val))) {
                 logerr(0,catgets(cat,8,16,"Invalid queue size specified: %s"),
                         opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else if (!strcasecmp(opt->var,"preamble")) {
             if (preamble) {
                 logerr(0,catgets(cat,8,45,"Can only specify preamble once"));
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
             if ((preamble=parse_preamble(opt->val)) == NULL) {
                 logerr(0,catgets(cat,8,46,"Could not parse preamble %s"),
                         opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else  {
             logerr(0,catgets(cat,8,17,"unknown interface option %s"),opt->var);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
     }
 
     if (!devname) {
         logerr(0,catgets(cat,8,49,
                 "Must specify a filename for a serial interface"));
-        free_preamble(preamble);
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
 
     /* Allocate serial specific data storage */
     if ((ifs = malloc(sizeof(struct if_serial))) == NULL) {
         logerr(errno,catgets(cat,8,18,"Could not allocate memory"));
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
+    ifs->fd=-1;
+    ifs->saved=0;
+    ifs->slavename=NULL;
+    ifa->info=(void *)ifs;
+    ifa->cleanup=cleanup_serial;
 
     /* Open interface or die */
     if ((ifs->fd=ttyopen(devname,(preamble && ifa->direction == IN)?
             BOTH:ifa->direction)) < 0) {
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
     DEBUG(3,catgets(cat,8,19,"%s: opened serial device %s for %s"),ifa->name,
             devname,(ifa->direction==IN)?catgets(cat,8,20,"input"):
@@ -385,6 +397,7 @@ struct iface *init_serial (struct iface *ifa)
             catgets(cat,8,22,"input/output"));
 
     free_options(ifa->options);
+    ifa->options=NULL;
 
     /* Set up interface or die */
     if ((ret = ttysetup(ifs->fd,&ifs->otermios,baud,0)) < 0) {
@@ -393,18 +406,18 @@ struct iface *init_serial (struct iface *ifa)
                 logerr(errno,catgets(cat,8,23,"Failed to reset serial line"));
             }
         }
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
     ifs->saved=1;
-    ifs->slavename=NULL;
 
     if (preamble) {
         ret=do_preamble(ifs->fd,preamble);
         free_preamble(preamble);
+        preamble=NULL;
         if (ret < 0) {
             logerr(errno,catgets(cat,8,48,"Failed to send preamble to %s"),
                     ifa->name);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
     }
 
@@ -412,24 +425,18 @@ struct iface *init_serial (struct iface *ifa)
     ifa->read=do_read;
     ifa->readbuf=read_serial;
     ifa->write=write_serial;
-    ifa->cleanup=cleanup_serial;
 
     /* Allocate queue for outbound interfaces */
     if (ifa->direction != IN)
         if (init_q(ifa, qsize) < 0) {
             logerr(errno,catgets(cat,8,24,"Could not create queue"));
-            cleanup_serial(ifa);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
-
-    /* Link in serial specific data */
-    ifa->info=(void *)ifs;
 
     if (ifa->direction == BOTH) {
         if ((ifa->next=ifdup(ifa)) == NULL) {
             logerr(0,catgets(cat,8,25,"Interface duplication failed"));
-            cleanup_serial(ifa);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         ifa->direction=OUT;
         ifa->pair->direction=IN;
@@ -469,7 +476,7 @@ struct iface *init_pty (struct iface *ifa)
                 logerr(0,catgets(cat,8,26,
                         "pty mode \'%s\' unsupported: must be master or slave"),
                         master);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         }
         else if (!strcasecmp(opt->var,"filename"))
@@ -477,13 +484,13 @@ struct iface *init_pty (struct iface *ifa)
         else if (!strcasecmp(opt->var,"owner")) {
             if ((owner=getpwnam(opt->val)) == NULL) {
                 logerr(0,catgets(cat,8,27,"No such user '%s'"),opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
             uid=owner->pw_uid;
         } else if (!strcasecmp(opt->var,"group")) {
             if ((group=getgrnam(opt->val)) == NULL) {
                 logerr(0,catgets(cat,8,28,"No such group '%s'"),opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
             gid=group->gr_gid;
         }
@@ -501,7 +508,7 @@ struct iface *init_pty (struct iface *ifa)
             if (perm == 0) {
                 logerr(0,catgets(cat,8,29,
                         "Invalid permissions for tty device \'%s\'"),opt->val);
-                return 0;
+                return(serial_init_failed(preamble));
             }
         } else if (!strcasecmp(opt->var,"baud")) {
             baudstr=opt->val;
@@ -521,61 +528,63 @@ struct iface *init_pty (struct iface *ifa)
                 logerr(0,catgets(cat,8,15,
                         "Unsupported baud rate \'%s\' in interface specification \'%s\'"),
                         opt->val,ifa->name);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else if (!strcasecmp(opt->var,"qsize")) {
             if (!(qsize=atoi(opt->val))) {
                 logerr(0,catgets(cat,8,31,"Invalid queue size specified: %s"),
                         opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else if (!strcasecmp(opt->var,"preamble")) {
             if (preamble) {
                 logerr(0,catgets(cat,8,45,"Can only specify preamble once"));
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
             if ((preamble=parse_preamble(opt->val)) == NULL) {
                 logerr(0,catgets(cat,8,46,"Could not parse preamble %s"),
                         opt->val);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         } else {
             logerr(0,catgets(cat,8,32,"Unknown interface option %s"),opt->var);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
     }
 
     if ((ifs = malloc(sizeof(struct if_serial))) == NULL) {
         logerr(errno,catgets(cat,8,18,"Could not allocate memory"));
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
 
+    ifs->fd=-1;
     ifs->saved=0;
     ifs->slavename=NULL;
+    ifa->info=(void *)ifs;
+    ifa->cleanup=cleanup_serial;
 
     if (*master != 's') {
         if (preamble) {
             logerr(0,catgets(cat,8,47,
                     "preamble option not valid for master mode pty"));
-            free_preamble(preamble);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         if (openpty(&ifs->fd,&slavefd,slave,NULL,NULL) < 0) {
             logerr(errno,catgets(cat,8,33,"Error opening pty"));
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         if (gid != -1 || uid != -1) {
             if (chown(slave,uid,gid) < 0) {
                 logerr(errno,catgets(cat,8,34,
                         "Failed to set ownership or group for slave pty"));
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         }
         if (perm != 0) {
             if (chmod(slave,perm) < 0) {
                 logerr(errno,catgets(cat,8,35,
                         "Failed to set permissions for slave pty"));
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
         }
         if (devname) {
@@ -587,13 +596,13 @@ struct iface *init_pty (struct iface *ifa)
                     logerr(0,catgets(cat,8,36,
                             "%s: File exists and is not a symbolic link"),
                             devname);
-                    return(NULL);
+                    return(serial_init_failed(preamble));
                 }
             /* It's a symlink. remove it */
                 if (unlink(devname) && errno != ENOENT) {
                     logerr(errno,catgets(cat,8,37,"Could not unlink %s"),
                             devname);
-                    return(NULL);
+                    return(serial_init_failed(preamble));
                 }
             }
         /* link the given name to our new pty */
@@ -601,7 +610,7 @@ struct iface *init_pty (struct iface *ifa)
                 logerr(errno,catgets(cat,8,38,
                         "Could not create symbolic link %s for %s"),devname,
                         slave);
-                return(NULL);
+                return(serial_init_failed(preamble));
             }
             DEBUG(3,catgets(cat,8,39,"%s: created pty link %s to %s"),ifa->name,
                     devname,slave);
@@ -620,11 +629,11 @@ struct iface *init_pty (struct iface *ifa)
         if (!devname) {
             logerr(0,catgets(cat,8,42,
                     "Must Specify a filename for slave mode pty"));
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         if ((ifs->fd=ttyopen(devname,(preamble && ifa->direction == IN)?
                 BOTH:ifa->direction)) < 0) {
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         DEBUG(3,catgets(cat,8,43,"%s: opened pty slave %s for %s"),ifa->name,
                 devname,(ifa->direction==IN)?catgets(cat,8,20,"input"):
@@ -633,6 +642,7 @@ struct iface *init_pty (struct iface *ifa)
     }
 
     free_options(ifa->options);
+    ifa->options=NULL;
 
     if ((ret=ttysetup(ifs->fd,&ifs->otermios,baud,0)) < 0) {
         if (ret == -1) {
@@ -640,38 +650,35 @@ struct iface *init_pty (struct iface *ifa)
                 logerr(errno,catgets(cat,8,23,"Failed to reset serial line"));
             }
         }
-        return(NULL);
+        return(serial_init_failed(preamble));
     }
     ifs->saved=1;
 
     if (preamble) {
         ret=do_preamble(ifs->fd,preamble);
         free_preamble(preamble);
+        preamble=NULL;
         if (ret < 0) {
             logerr(errno,catgets(cat,8,48,"Failed to send preamble to %s"),
                     ifa->name);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
     }
 
     ifa->read=do_read;
     ifa->readbuf=read_serial;
     ifa->write=write_serial;
-    ifa->cleanup=cleanup_serial;
 
     if (ifa->direction != IN)
         if (init_q(ifa, qsize) < 0) {
             logerr(errno,catgets(cat,8,24,"Could not create queue"));
-            cleanup_serial(ifa);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
 
-    ifa->info=(void *)ifs;
     if (ifa->direction == BOTH) {
         if ((ifa->next=ifdup(ifa)) == NULL) {
             logerr(0,catgets(cat,8,44,"Interface duplication failed"));
-            cleanup_serial(ifa);
-            return(NULL);
+            return(serial_init_failed(preamble));
         }
         ifa->direction=OUT;
         ifa->pair->direction=IN;
