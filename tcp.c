@@ -653,7 +653,8 @@ void tcp_server(iface_t *ifa)
             }
             DEBUG(3,catgets(cat,10,32,
                     "%s: New connection id %x %ssuccessfully received from %s"),
-                    ifa->name,newifa->id,(afd<0)?catgets(cat,10,33,"un"):"",
+                    ifa->name,(newifa)?newifa->id:0,
+                    (afd<0)?catgets(cat,10,33,"un"):"",
                     inet_ntop(sad.ss_family,(sad.ss_family == AF_INET)?
                     (const void *) &((struct sockaddr_in *)&sad)->sin_addr:
                     (const void *) &((struct sockaddr_in6 *)&sad)->sin6_addr,
