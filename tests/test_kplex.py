@@ -3,6 +3,7 @@
 
 import atexit
 import errno
+import grp
 import os
 import random
 import re
@@ -1313,6 +1314,21 @@ class FileInterface(KplexTestCase):
         self.assertIsNotNone(self.kp.wait())
         self.finish(expect_rc=1)
         self.assertIn('Failed to expand filenamex', self.kp.stderr())
+
+    def test_output_group(self):
+        """group= naming gid 0 was ignored (KPLEX-18)"""
+        groups = os.getgroups()
+        gid = 0 if 0 in groups else next(
+            (g for g in groups if g != os.getgid()), None)
+        if gid is None:
+            self.skipTest('not a member of any supplementary group')
+        out = self.tmpfile('out')
+        self.start('file:direction=in,filename=/dev/null',
+                   'file:direction=out,filename=%s,group=%s'
+                   % (out, grp.getgrgid(gid).gr_name))
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        self.assertEqual(os.stat(out).st_gid, gid)
 
     def test_config_file(self):
         inp, outp = self.tmpfile('in'), self.tmpfile('out')
