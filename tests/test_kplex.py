@@ -1708,6 +1708,15 @@ class Filters(KplexTestCase):
                 accepted.append(bad)
         self.assertEqual(accepted, [], 'invalid filters accepted')
 
+    def test_invalid_filters_not_leaked(self):
+        """Rejected filters leaked rate limits and source names (KPLEX-13)"""
+        for bad in ('~GPRMC', '+GPGGA%src/5', '+GPGGA:~GPRMC'):
+            with self.subTest(filter=bad):
+                self.start('file:direction=in,filename=/dev/null',
+                           'file:direction=out,filename=/dev/null,ofilter=' + bad)
+                self.assertIsNotNone(self.kp.wait())
+                self.finish(expect_rc=1)
+
 
 if __name__ == '__main__':
     print('kplex: %s' % KPLEX, file=sys.stderr)

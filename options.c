@@ -229,6 +229,15 @@ struct kopts *add_option(char *var, char *val)
     return(vv);
 }
 
+/* Free a rule whose source name hasn't been converted to an id */
+static void free_rule(sf_rule_t *rule)
+{
+    if (rule->type == LIMIT)
+        free(rule->info.limit);
+    free(rule->src.name);
+    free(rule);
+}
+
 sfilter_t *getfilter(char *fstring)
 {
     char *sptr;
@@ -251,12 +260,10 @@ sfilter_t *getfilter(char *fstring)
         else if (*fstring == '-')
             tfilter->type=DENY;
         else if (*fstring == '~') {
-            if ((tfilter->info.limit = (struct ratelimit *)
-                    malloc(sizeof(struct ratelimit))) == NULL) {
-                free(tfilter);
-                break;
-            }
             tfilter->type=LIMIT;
+            if ((tfilter->info.limit = (struct ratelimit *)
+                    malloc(sizeof(struct ratelimit))) == NULL)
+                break;
             memset(tfilter->info.limit,0,sizeof(struct ratelimit));
         } else
             break;
@@ -304,6 +311,7 @@ sfilter_t *getfilter(char *fstring)
         if ((*fstring == FILTERDELIM) || (*fstring == '\0')) {
             (*fptr)=tfilter;
             fptr=&tfilter->next;
+            tfilter=NULL;
             ok=1;
             if (*fstring == '\0')
                 break;
@@ -321,10 +329,10 @@ sfilter_t *getfilter(char *fstring)
     }
 
     if (tfilter)
-        free(tfilter);
+        free_rule(tfilter);
     for(;filter;filter=tfilter) {
         tfilter=filter->next;
-        free(filter);
+        free_rule(filter);
     }
     return(NULL);
 }
