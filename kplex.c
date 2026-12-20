@@ -449,6 +449,7 @@ int init_q(iface_t *ifa, size_t size)
     sptr->next = NULL;
 
     newq->qhead = newq->qtail = NULL;
+    newq->drops=0;
     newq->owner=ifa;
 
     pthread_mutex_init(&newq->q_mutex,NULL);
