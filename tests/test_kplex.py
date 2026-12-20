@@ -34,10 +34,14 @@ def _old_valgrind_suppressions():
               'mmap(length)', 'mmap(offset)', 'openat(filename)',
               'open(filename)', 'set_tls(addr)']
     entries = []
-    for obj in ('/lib/*', '/usr/lib/*'):
+    # Not /usr/lib/*: that also hides errors in valgrind's own vgpreload_*
+    for obj in ('/lib/*', '/usr/lib/*-linux-gnu*/*'):
         entries += ['{\n sys\n Memcheck:%s\n obj:%s\n}' % (k, obj) for k in kinds]
         entries += ['{\n sys\n Memcheck:Param\n %s\n obj:%s\n}' % (p, obj)
                     for p in params]
+        # Uninitialised values reaching valgrind's malloc etc. from libc
+        entries += ['{\n vg\n Memcheck:%s\n obj:*/vgpreload_memcheck*\n ...\n'
+                    ' obj:%s\n}' % (k, obj) for k in kinds if k[0] != 'A']
     fd, path = tempfile.mkstemp(prefix='kplex-vg', suffix='.supp')
     with os.fdopen(fd, 'w') as f:
         f.write('\n'.join(entries) + '\n')

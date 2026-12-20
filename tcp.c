@@ -559,6 +559,7 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
     memset(newifa,0,sizeof(iface_t));
 
     if (((newift = (struct if_tcp *) malloc(sizeof(struct if_tcp))) == NULL) ||
+            ((newifa->name = strdup(ifa->name)) == NULL) ||
             ((ifa->direction != IN) &&
             (init_q(newifa, oldift->qsize) < 0))) {
         logerr(errno,catgets(cat,10,29,"Failed to set up new connection"));
@@ -566,6 +567,7 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
             free(newifa->q);
         if (newift)
             free(newift);
+        free(newifa->name);
         free(newifa);
         return(NULL);
     }
@@ -576,7 +578,6 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
     newifa->id=ifa->id+(fd&IDMINORMASK);
     newifa->direction=ifa->direction;
     newifa->type=TCP;
-    newifa->name=ifa->name;
     newifa->info=newift;
     newifa->heartbeat = ifa->heartbeat;
     newifa->cleanup=cleanup_tcp;
@@ -602,6 +603,7 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
                 logwarn(catgets(cat,10,30,"Interface duplication failed"));
                 free(newifa->q);
                 free(newift);
+                free(newifa->name);
                 free(newifa);
                 return(NULL);
             }

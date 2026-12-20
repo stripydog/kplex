@@ -76,11 +76,18 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
         return(NULL);
     }
 
+    if ((newifa->name = strdup(ifa->name)) == NULL) {
+        free(newift);
+        free(newifa);
+        return(NULL);
+    }
+
     if (((newift->fd=socket(PF_INET,SOCK_STREAM,0)) < 0) || \
             (connect(newift->fd,(struct sockaddr *)&mfd->addr,sizeof(struct sockaddr)) != 0)) {
         /* Save errno so it isn't set to 0 by free */
         err=errno;
         free(newift);
+        free(newifa->name);
         free(newifa);
         errno=err;
         return(NULL);
@@ -89,7 +96,6 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     newifa->id=ifa->id+(newift->fd&IDMINORMASK);
     newifa->direction=IN;
     newifa->type=TCP;
-    newifa->name=ifa->name;
     newifa->info=newift;
     newifa->cleanup=cleanup_tcp;
     newifa->write=write_tcp;

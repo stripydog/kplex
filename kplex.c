@@ -843,7 +843,7 @@ void free_if_data(iface_t *ifa)
                 ifa->pair->direction = NONE;
         }
     } else
-        if (ifa->name && !(ifa->id & IDMINORMASK)) {
+        if (ifa->name) {
             free(ifa->name);
        }
 }
@@ -918,7 +918,7 @@ void iface_destroy(void *ifptr)
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     DEBUG(3,catgets(cat,2,37,"Cleaning up data for exiting %s %s %s id %x"),
             (ifa->direction == IN)?catgets(cat,2,38,"input"):
-            catgets(cat,2,39,"output"),(ifa->id & IDMINORBITS)?
+            catgets(cat,2,39,"output"),(ifa->id & IDMINORMASK)?
             catgets(cat,2,41,"connection"):catgets(cat,2,40,"interface"),
             ifa->name,ifa->id);
     if (ifa->heartbeat && ifa->q) {
