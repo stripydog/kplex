@@ -650,13 +650,15 @@ VARIANTS = {
 
 
 class KplexProcess:
-    def __init__(self, tc, args, config=None, stdio=False):
+    def __init__(self, tc, args, config=None, stdio=False, leak_check=True):
         self.tc = tc
         self.log = tc.tmpfile('kplex.log')
         self.vglog = tc.tmpfile('valgrind.log')
         cmd = []
         if VALGRIND:
             cmd += [VALGRIND] + VALGRIND_OPTS + ['--log-file=' + self.vglog]
+            if not leak_check:
+                cmd.append('--leak-check=no')
         cfg = '-'
         if config is not None:
             cfg = tc.tmpfile('kplex.conf')
@@ -756,13 +758,14 @@ class KplexTestCase(unittest.TestCase):
         ep.pre()
         return ep
 
-    def start(self, *items, options=(), config=None):
+    def start(self, *items, options=(), config=None, leak_check=True):
         args = []
         for o in options:
             args += ['-o', o]
         for it in items:
             args.append(it.spec if isinstance(it, Endpoint) else it)
-        self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio)
+        self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio,
+                               leak_check=leak_check)
         for it in items:
             if isinstance(it, Endpoint):
                 try:
@@ -1140,6 +1143,26 @@ class SerialSetup(KplexTestCase):
 
     def test_pty_slave_flow_control_off(self):
         self.check_flags('ptyslave')
+
+    def start_fails(self, spec, message):
+        self.start(spec, 'file:direction=out,filename=/dev/null',
+                   leak_check=False)    # failed interfaces leak (KPLEX-17)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=1)
+        self.assertIn(message, self.kp.stderr())
+
+    def test_serial_needs_filename(self):
+        """A missing filename= used an uninitialised name (KPLEX-10)"""
+        self.start_fails('serial:direction=in',
+                         'Must specify a filename for a serial interface')
+
+    def test_serial_bad_baud_names_interface(self):
+        self.start_fails('serial:direction=in,name=dut,baud=1234,filename=/dev/null',
+                         "Unsupported baud rate '1234' in interface specification 'dut'")
+
+    def test_pty_bad_baud_names_interface(self):
+        self.start_fails('pty:mode=master,name=dut,baud=1234',
+                         "Unsupported baud rate '1234' in interface specification 'dut'")
 
 
 MSGDIR = os.path.join(HERE, '..', 'msg')

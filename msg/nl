@@ -228,6 +228,7 @@ $set 8 serial.c
 46 "Kon preambule %s niet verwerken"
 47 "preamble optie niet geldig voor master mode pty"
 48 "Verzenden van preambule naar %s mislukt"
+49 "Moet een bestandsnaam voor een seriële interface opgeven"
 $set 9 lookup.c
 1 "namelookup: NULL pointer gepasseerd"
 2 "%s gebruikt als naam voor meer dan één interface"

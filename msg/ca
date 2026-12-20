@@ -228,6 +228,7 @@ $set 8 serial.c
 46 "No s'ha pogut analitzar el preàmbul %s"
 47 "L'opció preamble no és vàlida per a un pty en mode master"
 48 "No s'ha pogut enviar el preàmbul a %s"
+49 "Cal especificar un nom de fitxer per a una interfície sèrie"
 $set 9 lookup.c
 1 "namelookup: s'ha passat un punter NULL"
 2 "%s s'utilitza com a nom de més d'una interfície"
