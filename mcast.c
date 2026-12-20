@@ -279,7 +279,7 @@ struct iface *init_mcast(struct iface *ifa)
     hints.ai_socktype=SOCK_DGRAM;
     hints.ai_protocol=IPPROTO_UDP;
 
-    if ((err=getaddrinfo(NULL,service,&hints,&aptr))) {
+    if ((err=getaddrinfo(NULL,service,&hints,&abase))) {
         logerr(0,catgets(cat,6,13,"Lookup failed for bind addresss: %s"),
                 gai_strerror(err));
         return(NULL);
