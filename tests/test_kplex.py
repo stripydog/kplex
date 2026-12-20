@@ -475,6 +475,16 @@ class UdpMulticastSide(Endpoint, UdpRecvMixin):
         self.rx.close()
 
 
+class McastTypeSide(UdpMulticastSide):
+    """The deprecated "multicast" interface type rather than udp"""
+
+    def pre(self):
+        super().pre()
+        self.spec = 'multicast:' + self.opts('group=' + self.group,
+                                             'port=%d' % self.port,
+                                             'device=' + MCAST_IF[0])
+
+
 class UdpBroadcastSide(Endpoint, UdpRecvMixin):
     """Sends real broadcasts on the LAN"""
 
@@ -975,6 +985,24 @@ def open_fds(pid):
                              text=True).stdout
         return len(out.splitlines()) - 1
     return None
+
+
+class MulticastType(KplexTestCase):
+    """Multicast interfaces read freed lookup results (KPLEX-7)"""
+
+    def test_multicast_in(self):
+        src = self.endpoint(McastTypeSide, 'in')
+        dst = self.endpoint('file', 'out')
+        self.start(src, dst)
+        self.transfer(src, dst)
+        self.finish()
+
+    def test_multicast_out(self):
+        src = self.endpoint('file', 'in')
+        dst = self.endpoint(McastTypeSide, 'out')
+        self.start(src, dst)
+        self.transfer(src, dst)
+        self.finish()
 
 
 class TcpReconnect(KplexTestCase):
