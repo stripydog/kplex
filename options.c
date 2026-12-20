@@ -284,6 +284,10 @@ sfilter_t *getfilter(char *fstring)
                 break;
         }
 
+        if (tfilter->type == LIMIT && (*fstring != FILTEROPTDELIM ||
+                fstring[1] < '0' || fstring[1] > '9'))
+            break;
+
         if (*fstring == FILTEROPTDELIM) {
             if (tfilter->type == LIMIT) {
                 while(*++fstring) {
@@ -680,3 +684,150 @@ int cmdlineopt(struct kopts **options, char *arg)
     *options=optr;
     return(0);
 } 
+
+/*
+ * Parse a preamble string, interpreting C-style escapes
+ * Args: option value
+ * Returns: pointer to new preamble structure or NULL on error
+ */
+struct preamble *parse_preamble(const char * val)
+{
+    const unsigned char *optr = (unsigned char *) val;
+    unsigned char *ptr;
+    unsigned char prebuf[MAXPREAMBLE];
+    int count,tval,i;
+    struct preamble *preamble;
+
+    for (count=0,ptr=prebuf;*optr && count < MAXPREAMBLE;count++,optr++) {
+        if (*optr == '\\') {
+            switch (*(++optr)) {
+            case 'a':
+                *ptr++ = '\a';
+                break;
+            case 'b':
+                *ptr++ = '\b';
+                break;
+            case 'f':
+                *ptr++ = '\f';
+                break;
+            case 'n':
+                *ptr++ = '\n';
+                break;
+            case 'r':
+                *ptr++ = '\r';
+                break;
+            case 't':
+                *ptr++ ='\t';
+                break;
+            case 'v':
+                *ptr++ = '\v';
+                break;
+            case '\'':
+                *ptr++ =  '\'';
+                break;
+            case '\"':
+                *ptr++ =  '\"';
+                break;
+            case '?':
+                *ptr++ =  '?';
+                break;
+            case 'x':
+                for (i=0,tval=0;i<2;i++) {
+                    if (*++optr == '\0')
+                        return(NULL);
+                    tval<<=4;
+                    if (*optr >= '0' && *optr <= '9')
+                        tval += *optr - '0';
+                    else if (*optr >= 'a' && *optr <= 'f')
+                        tval += (*optr - 'a' + 10);
+                    else if (*optr >= 'A' && *optr <= 'F')
+                        tval += (*optr - 'A' + 10);
+                    else
+                        return(NULL);
+                }
+                *ptr++=(unsigned char) tval;
+                break;
+            case '\0':
+                return(NULL);
+            default:
+                for (i=0,tval=0;i<3;i++) {
+                    if (i) {
+                        ++optr;
+                        tval <<=3;
+                    }
+                    if (*optr >= '0' && *optr <= '7')
+                        tval += (*optr - '0');
+                    else if (i == 0) {
+                        *ptr++ = *optr;
+                        break;
+                    } else
+                        return(NULL);
+                }
+                if (i == 3) {
+                    if (tval < 256)
+                        *ptr++ = (unsigned char) tval;
+                    else
+                        return(NULL);
+                }
+                break;
+            }
+        } else
+            *ptr++=*optr;
+    }
+    if (count == MAXPREAMBLE) {
+        logerr(0,catgets(cat,7,9,
+                "Specified preamble is too long: Max %d chars"),MAXPREAMBLE);
+        return(NULL);
+    }
+
+    if ((preamble = (struct preamble *)
+            malloc(sizeof(struct preamble))) == NULL) {
+        logerr(errno,catgets(cat,7,10,
+                "Failed to allocate memory for preamble"));
+        return(NULL);
+    }
+    if ((preamble->string=(unsigned char *) malloc(count)) == NULL) {
+        logerr(errno,catgets(cat,7,11,
+                "Failed to allocate memory for preamble string"));
+        free(preamble);
+        return(NULL);
+    }
+    memcpy(preamble->string,prebuf,count);
+    preamble->len=(size_t) count;
+    return(preamble);
+}
+
+/*
+ * Write a preamble string to a file descriptor
+ * Args: file descriptor, pointer to preamble structure
+ * Returns: 0 on success, -1 on error
+ */
+int do_preamble(int fd, struct preamble *preamble)
+{
+    unsigned char *ptr;
+    size_t towrite;
+    ssize_t n;
+
+    if (preamble == NULL)
+        return(-1);
+
+    for (ptr=preamble->string,towrite=preamble->len;towrite;
+            ptr+=n,towrite-=n) {
+        if ((n=write(fd,ptr,towrite)) < 0) {
+            if (errno == EINTR) {
+                n=0;
+                continue;
+            }
+            return(-1);
+        }
+    }
+    return(0);
+}
+
+void free_preamble(struct preamble *preamble)
+{
+    if (preamble) {
+        free(preamble->string);
+        free(preamble);
+    }
+}

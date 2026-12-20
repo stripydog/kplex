@@ -84,11 +84,16 @@ int insertname(char *name, unsigned long id)
             return(-1);
         } else if (ret < 0 )
             break;
-    if ((nptr = (struct nameid *)malloc(sizeof(struct nameid))) < 0) {
+    if ((nptr = (struct nameid *)malloc(sizeof(struct nameid))) == NULL) {
         logerr(errno,catgets(cat,9,3,"Memory allocation failed"));
         return(-1);
     }
-    nptr->name=name;
+    /* Own copy: the interface frees its name when it exits */
+    if ((nptr->name=strdup(name)) == NULL) {
+        logerr(errno,catgets(cat,9,3,"Memory allocation failed"));
+        free(nptr);
+        return(-1);
+    }
     nptr->id=id;
     nptr->next=(*nptrp);
     *nptrp=nptr;
@@ -107,6 +112,7 @@ void freenames()
 
     for (nptr=idlist;nptr;nptr=nptr2) {
         nptr2=nptr->next;
+        free(nptr->name);
         free(nptr);
     }
 }

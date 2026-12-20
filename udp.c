@@ -616,16 +616,14 @@ struct iface *init_udp(struct iface *ifa)
                 freeifaddrs(ifap);
                 return(NULL);
             }
-            if (ifa->direction != OUT) {
-                if (ifu->addr.ss_family == AF_INET) {
-                    memcpy(&ifu->mr.ipmr.imr_interface,
-                            &((struct sockaddr_in *)ifp->ifa_addr)->sin_addr,
-                            sizeof(struct in_addr));
-                } else {
-                    ifu->mr.ip6mr.ipv6mr_interface=ifindex;
-                    if (linklocal)
-                        ((struct sockaddr_in6 *)&ifu->addr)->sin6_scope_id=ifindex;
-                }
+            if (ifu->addr.ss_family == AF_INET) {
+                memcpy(&ifu->mr.ipmr.imr_interface,
+                        &((struct sockaddr_in *)ifp->ifa_addr)->sin_addr,
+                        sizeof(struct in_addr));
+            } else {
+                ifu->mr.ip6mr.ipv6mr_interface=ifindex;
+                if (linklocal)
+                    ((struct sockaddr_in6 *)&ifu->addr)->sin6_scope_id=ifindex;
             }
         } else if (ifu->type == UDP_BROADCAST) {
             if (!(ifp->ifa_flags & IFF_BROADCAST)) {
@@ -735,6 +733,25 @@ struct iface *init_udp(struct iface *ifa)
         return(NULL);
      }
 
+    /* Must precede connect(), which fixes the route */
+    if (ifu->type == UDP_MULTICAST && ifname && ifa->direction != IN) {
+        if (ifu->addr.ss_family==AF_INET) {
+            if (setsockopt(ifu->fd,IPPROTO_IP,IP_MULTICAST_IF,
+                    &ifu->mr.ipmr.imr_interface,sizeof(ifu->mr.ipmr.imr_interface)) < 0) {
+                logerr(errno,catgets(cat,11,28,
+                        "Failed to set multicast interface"));
+                return(NULL);
+            }
+        } else if (ifu->addr.ss_family==AF_INET6) {
+            if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_MULTICAST_IF,
+                    &ifindex,sizeof(int)) < 0) {
+                logerr(errno,catgets(cat,11,28,
+                        "Failed to set multicast interface"));
+                return(NULL);
+            }
+        }
+    }
+
     if (ifa->direction != IN) {
         if (ifu->type == UDP_BROADCAST) {
             if (setsockopt(ifu->fd,SOL_SOCKET,SO_BROADCAST,&on,sizeof(on)) < 0){
@@ -765,25 +782,7 @@ struct iface *init_udp(struct iface *ifa)
         }
     }
 
-    if (ifu->type == UDP_MULTICAST) {
-        if (ifname && ifa->direction != IN) {
-            if (ifu->addr.ss_family==AF_INET) {
-                if (setsockopt(ifu->fd,IPPROTO_IP,IP_MULTICAST_IF,
-                        &ifu->mr.ipmr.imr_interface,sizeof(ifu->mr.ipmr.imr_interface)) < 0) {
-                    logerr(errno,catgets(cat,11,28,
-                            "Failed to set multicast interface"));
-                    return(NULL);
-                }
-            } else if (ifu->addr.ss_family==AF_INET6) {
-                if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_MULTICAST_IF,
-                        &ifindex,sizeof(int)) < 0) {
-                    logerr(errno,catgets(cat,11,28,
-                            "Failed to set multicast interface"));
-                    return(NULL);
-                }
-            }
-        }
-    } else if (ifu->type == UDP_BROADCAST) {
+    if (ifu->type == UDP_BROADCAST) {
         if (setsockopt(ifu->fd,SOL_SOCKET,SO_BROADCAST,&on,sizeof(on)) < 0){
             logerr(errno,catgets(cat,11,30,"Setsockopt failed"));
             return(NULL);

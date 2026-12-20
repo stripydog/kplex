@@ -22,12 +22,23 @@ endif
 DESTDIR?= ""
 BINDIR?=$(PREFIX)/bin
 SHAREDIR=$(PREFIX)/share/kplex
-LANGS=$(shell ls msg)
-LOCALES=$(LANGS:%=%.cat)
+# Message catalogues: none by default (English only), LANGS=all, or a list
+# such as LANGS="fr de"
+LANGS?=
+AVAILLANGS:=$(notdir $(wildcard msg/*))
+ifeq ($(strip $(LANGS)),all)
+CATLANGS:=$(AVAILLANGS)
+else
+CATLANGS:=$(strip $(LANGS))
+endif
+ifneq ($(filter-out $(AVAILLANGS),$(CATLANGS)),)
+$(error No message catalogue for: $(filter-out $(AVAILLANGS),$(CATLANGS)). Available: $(AVAILLANGS))
+endif
+LOCALES=$(CATLANGS:%=%.cat)
 
 objects=kplex.o fileio.o serial.o bcast.o tcp.o options.o error.o lookup.o mcast.o gofree.o udp.o events.o
 
-all: version kplex
+all: version kplex $(LOCALES)
 
 .PHONY: version
 version:
@@ -57,10 +68,12 @@ install: kplex $(LOCALES)
 	install -g $(INSTGROUP) -o root -m 755 kplex $(DESTDIR)$(BINDIR)/kplex
 	test -d $(DESTDIR)$(MANDIR)/man1 || install -d -g $(INSTGROUP) -o root -m 755 $(DESTDIR)$(MANDIR)/man1
 	gzip -c kplex.1 > $(DESTDIR)$(MANDIR)/man1/kplex.1.gz
-	test -d "$(DESTDIR)$(SHAREDIR)" || install -d -g $(INSTGROUP) -o root -m 755 $(DESTDIR)$(SHAREDIR)
-	test -d "$(DESTDIR)$(SHAREDIR)/locale" || install -d -g $(INSTGROUP) -o root -m 755 $(DESTDIR)$(SHAREDIR/)locale
-	test -d "$(DESTDIR)$(SHAREDIR)/locale" || install -d -m 755 $(DESTDIR)$(SHAREDIR)/locale
-	for l in $(LANGS); do test -d $(DESTDIR)$(SHAREDIR)/locale/$$l || mkdir $(DESTDIR)$(SHAREDIR)/locale/$$l ; install -g $(INSTGROUP) -o root -m 644 $${l}.cat $(DESTDIR)$(SHAREDIR)/locale/$$l/kplex.cat; done
+	$(if $(CATLANGS),for d in $(SHAREDIR) $(SHAREDIR)/locale $(CATLANGS:%=$(SHAREDIR)/locale/%); do \
+	    test -d $(DESTDIR)$$d || install -d -g $(INSTGROUP) -o root -m 755 $(DESTDIR)$$d || exit 1; \
+	done; \
+	for l in $(CATLANGS); do \
+	    install -g $(INSTGROUP) -o root -m 644 $$l.cat $(DESTDIR)$(SHAREDIR)/locale/$$l/kplex.cat || exit 1; \
+	done)
 
 uninstall:
 	-rm -f $(DESTDIR)$(BINDIR)/kplex
@@ -69,7 +82,11 @@ uninstall:
 
 clean:
 	-rm -f kplex $(objects)
-	-rm -f $(LOCALES)
+	-rm -f $(AVAILLANGS:%=%.cat)
+
+.PHONY: test
+test: kplex
+	python3 tests/test_kplex.py -v
 
 .PHONY: release
 release:

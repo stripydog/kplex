@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+    branches: [develop, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos
+            os: macos-latest
+          - name: linux-x64-valgrind
+            os: ubuntu-latest
+            valgrind: true
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # tags are needed for the version string
+      - name: Install valgrind
+        if: matrix.valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Build
+        run: make LANGS=all
+      - name: Test
+        run: make test
+
+  freebsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Build and test
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y gmake python3 git
+          run: |
+            git config --global --add safe.directory "$PWD"
+            gmake LANGS=all
+            KPLEX_NO_VALGRIND=1 gmake test

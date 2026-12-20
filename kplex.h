@@ -46,6 +46,7 @@
 #define MAXINTERFACES 65535
 
 #define BUFSIZE 1024
+#define MAXPREAMBLE 1024
 
 /* Iinterface flags */
 #define F_PERSIST 1
@@ -274,6 +275,11 @@ struct iftypedef {
 #define K_NOSTDOUT 0x4
 #define K_NOSTDERR 0x8
 
+struct preamble {
+    unsigned char *string;
+    size_t len;
+};
+
 struct if_engine {
     unsigned flags;
     int logto;
@@ -313,6 +319,8 @@ int link_to_initialized(iface_t *);
 void start_interface(void *);
 iface_t *ifdup(iface_t *);
 void iface_thread_exit(int);
+void unlock_mutex(void *);
+void restore_cancel(int);
 int next_config(FILE *,unsigned int *,char **,char **);
 
 int calcsum(const char *, size_t);
@@ -320,6 +328,9 @@ iface_t *parse_file(char *);
 iface_t *parse_arg(char *);
 iface_t *get_default_global(void);
 void free_options(struct kopts *);
+struct preamble *parse_preamble(const char *);
+int do_preamble(int, struct preamble *);
+void free_preamble(struct preamble *);
 void free_filter(sfilter_t *);
 void logerr(int,char *,...);
 void logterm(int,char *,...);

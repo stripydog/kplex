@@ -41,14 +41,19 @@ time_t graceperiod=3;   /* Grace period for unsent data before shutdown (secs)*/
 int debuglevel=0;       /* debug off by default */
 nl_catd cat;            /* i8n catalogue */
 
-/* Signal handler for SIGUSR1 used by interface threads.  Note that this is
- * highly dubious: pthread_exit() is not async safe.  No associated problems
- * reported so far and if they do occur they should occur on exit, but this
- * will be changed in the next release
- */
-void terminate(int sig)
+/* Restore cancelability.  macOS can miss a cancel requested while it was
+ * disabled, so act on any pending request now */
+void restore_cancel(int state)
 {
-    pthread_exit((void *)&sig);
+    pthread_setcancelstate(state,NULL);
+    if (state == PTHREAD_CANCEL_ENABLE)
+        pthread_testcancel();
+}
+
+/* Cleanup handler: unlock a mutex held when a thread is cancelled */
+void unlock_mutex(void *mutex)
+{
+    pthread_mutex_unlock((pthread_mutex_t *) mutex);
 }
 
 /* Sleep function not relying on SIGALRM for thread safety
@@ -251,6 +256,8 @@ void free_filter(sfilter_t *fptr)
             trptr=rptr->next;
             if (fptr->type == FAILOVER)
                 free_srclist(rptr->info.source);
+            else if (rptr->type == LIMIT)
+                free(rptr->info.limit);
             free(rptr);
         }
 
@@ -407,12 +414,7 @@ int addfailover(sfilter_t **head,char *spec)
  */
 void iface_thread_exit(int ret)
 {
-    sigset_t set;
-
-    sigemptyset(&set);
-    sigaddset(&set,SIGUSR1);
-    pthread_sigmask(SIG_BLOCK,&set,NULL);
-
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
     pthread_exit((void *)&ret);
 }
 
@@ -479,6 +481,7 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
 void push_senblk(senblk_t *sptr, ioqueue_t *q)
 {
     senblk_t *tptr;
+    int dropped=0;
 
     pthread_mutex_lock(&q->q_mutex);
 
@@ -497,9 +500,7 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
             q->qhead=q->qhead->next;
             if (q->drops < 0)
                 q->drops++;
-            DEBUG(4,catgets(cat,2,33,"Dropped senblk q=%s"),
-                    (q->owner->name)?q->owner->name:
-                    catgets(cat,2,34,"(unknown)"));
+            dropped=1;
         }
     
         (void) senblk_copy(tptr,sptr);
@@ -520,6 +521,11 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
     }
     pthread_cond_broadcast(&q->freshmeat);
     pthread_mutex_unlock(&q->q_mutex);
+    /* Logging can act on a pending cancel, so not while holding q_mutex */
+    if (dropped)
+        DEBUG(4,catgets(cat,2,33,"Dropped senblk q=%s"),
+                (q->owner->name)?q->owner->name:
+                catgets(cat,2,34,"(unknown)"));
 }
 
 /*
@@ -534,22 +540,16 @@ senblk_t *next_senblk(ioqueue_t *q)
     senblk_t *tptr;
 
     pthread_mutex_lock(&q->q_mutex);
-    while ((tptr = q->qhead) == NULL) {
-        /* No data available for reading */
-        if (!q->active) {
-            /* Return NULL if the queue has been shut down */
-            pthread_mutex_unlock(&q->q_mutex);
-            return ((senblk_t *)NULL);
-        }
-        /* Wait until something is available */
+    pthread_cleanup_push(unlock_mutex,&q->q_mutex);
+    /* Wait for data unless the queue has been shut down */
+    while ((tptr = q->qhead) == NULL && q->active)
         pthread_cond_wait(&q->freshmeat,&q->q_mutex);
-    }
 
     /* set qhead to next element (which may be NULL)
        If the last element in the queue, set the tail pointer to NULL too */
-    if ((q->qhead=tptr->next) == NULL)
+    if (tptr && (q->qhead=tptr->next) == NULL)
         q->qtail=NULL;
-    pthread_mutex_unlock(&q->q_mutex);
+    pthread_cleanup_pop(1);
     return(tptr);
 }
 
@@ -574,22 +574,13 @@ senblk_t *last_senblk(ioqueue_t *q)
         q->qhead=tptr;
     }
 
-    while ((tptr = q->qhead) == NULL) {
-        /* No data available for reading */
-        if (!q->active) {
-            /* Return NULL if the queue has been shut down */
-            pthread_mutex_unlock(&q->q_mutex);
-            return ((senblk_t *)NULL);
-        }
-        /* Wait until something is available */
+    pthread_cleanup_push(unlock_mutex,&q->q_mutex);
+    while ((tptr = q->qhead) == NULL && q->active)
         pthread_cond_wait(&q->freshmeat,&q->q_mutex);
-    }
 
-    /* set qhead to next element (which may be NULL)
-       If the last element in the queue, set the tail pointer to NULL too */
-    if ((q->qhead=tptr->next) == NULL)
+    if (tptr && (q->qhead=tptr->next) == NULL)
         q->qtail=NULL;
-    pthread_mutex_unlock(&q->q_mutex);
+    pthread_cleanup_pop(1);
     return(tptr);
 }
 
@@ -740,18 +731,15 @@ void *run_engine(void *info)
  * depending on direction
  * Args: Pointer to interface structure (cast to void *)
  * Returns: Nothing
- * We should come into this with SIGUSR1 blocked
+ * Cancellation is deferred until initialization is complete
  */
 void start_interface(void *ptr)
 {
     iface_t *ifa = (iface_t *)ptr;
     iface_t **lptr;
     iface_t **iptr;
-    sigset_t set;
 
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
     pthread_mutex_lock(&ifa->lists->io_mutex);
     ifa->tid = pthread_self();
 
@@ -790,7 +778,7 @@ void start_interface(void *ptr)
             pthread_cond_wait(&ifa->lists->init_cond,&ifa->lists->io_mutex);
 
     pthread_mutex_unlock(&ifa->lists->io_mutex);
-    pthread_sigmask(SIG_UNBLOCK,&set,NULL);
+    restore_cancel(PTHREAD_CANCEL_ENABLE);
     if (ifa->direction == IN) {
         ifa->read(ifa);
     } else
@@ -850,12 +838,12 @@ void free_if_data(iface_t *ifa)
             pthread_mutex_unlock(&ifa->pair->q->q_mutex);
         } else {
             if (ifa->pair->tid)
-                pthread_kill(ifa->pair->tid,SIGUSR1);
+                pthread_cancel(ifa->pair->tid);
             else
                 ifa->pair->direction = NONE;
         }
     } else
-        if (ifa->name && !(ifa->id & IDMINORMASK)) {
+        if (ifa->name) {
             free(ifa->name);
        }
 }
@@ -924,16 +912,15 @@ int unlink_interface(iface_t *ifa)
 void iface_destroy(void *ifptr)
 {
     iface_t *ifa = (iface_t *) ifptr;
+    int oldstate;
 
+    /* Before logging, which could otherwise act on a cancel here */
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     DEBUG(3,catgets(cat,2,37,"Cleaning up data for exiting %s %s %s id %x"),
             (ifa->direction == IN)?catgets(cat,2,38,"input"):
-            catgets(cat,2,39,"output"),(ifa->id & IDMINORBITS)?
-            catgets(cat,2,40,"connection"):catgets(cat,2,41,"interface"),
+            catgets(cat,2,39,"output"),(ifa->id & IDMINORMASK)?
+            catgets(cat,2,41,"connection"):catgets(cat,2,40,"interface"),
             ifa->name,ifa->id);
-    sigset_t set,saved;
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &set, &saved);
     if (ifa->heartbeat && ifa->q) {
         stop_heartbeat(ifa);
     }
@@ -946,7 +933,7 @@ void iface_destroy(void *ifptr)
         free_if_data(ifa);
 
     pthread_mutex_unlock(&ifa->lists->io_mutex);
-    pthread_sigmask(SIG_SETMASK,&saved,NULL);
+    pthread_setcancelstate(oldstate,NULL);
 }
 
 /*
@@ -1362,7 +1349,7 @@ void do_read(iface_t *ifa)
             case '\r':
             case '\n':
             case '\0':
-                if (senstate == SEN_SENPROC || senstate == SEN_TAGSEEN) {
+                if (senstate == SEN_SENPROC) {
                     if (loose || (nocr && *bptr == '\n')) {
                         *ptr++='\r';
                         *ptr='\n';
@@ -1539,7 +1526,6 @@ int main(int argc, char ** argv)
     struct flock *fl;
     int gotinputs=0;
     int rcvdsig;
-    struct sigaction sa;
 
     (void) init_i8n();
 
@@ -1820,11 +1806,11 @@ int main(int argc, char ** argv)
      * mapping so we can update references to "name" with an id
      */
     for (ifptr=lists.initialized;ifptr;ifptr=ifptr->next) {
-        if (ifptr->direction != IN && ifptr->ofilter) {
-            if (name2id(ifptr->ofilter)) {
-                logterm(errno,catgets(cat,2,26,
-                        "Name to interface translation failed"));
-            }
+        if ((ifptr->direction != IN && name2id(ifptr->ofilter)) ||
+                (ifptr->direction != OUT && name2id(ifptr->ifilter))) {
+            logerr(0,catgets(cat,2,26,
+                    "Name to interface translation failed"));
+            timetodie++;
         }
         if (ifptr->heartbeat) {
             if (lists.eventmgr == NULL) {
@@ -1848,6 +1834,12 @@ int main(int argc, char ** argv)
         timetodie++;
     }
 
+    if (name2id(engine->ofilter)) {
+        logerr(0,catgets(cat,2,28,
+                "Failed to translate interface names to IDs"));
+        timetodie++;
+    }
+
     if (timetodie) {
         for (ifptr=lists.initialized;ifptr;ifptr=ifptr2) {
             ifptr2=ifptr->next;
@@ -1856,10 +1848,6 @@ int main(int argc, char ** argv)
         exit(1);
     }
 
-    if (name2id(engine->ofilter))
-            logterm(errno,catgets(cat,2,29,
-                    "Failed to translate interface names to IDs"));
-
     if (engine->options)
         free_options(engine->options);
 
@@ -1867,10 +1855,6 @@ int main(int argc, char ** argv)
     reaper=pthread_self();
 
     sigemptyset(&set);
-    sigemptyset(&sa.sa_mask);
-    sa.sa_handler=terminate;
-    sa.sa_flags=0;
-    sigaction(SIGUSR1,&sa,NULL);
     sigaddset(&set,SIGUSR1);
     sigaddset(&set,SIGUSR2);
     sigaddset(&set,SIGALRM);
@@ -1945,11 +1929,11 @@ int main(int argc, char ** argv)
             sigdelset(&set,SIGTERM);
             sigdelset(&set,SIGINT);
             for (ifptr=lists.inputs;ifptr;ifptr=ifptr->next) {
-                pthread_kill(ifptr->tid,SIGUSR1);
+                pthread_cancel(ifptr->tid);
             }
             for (ifptr=lists.outputs;ifptr;ifptr=ifptr->next) {
                 if (ifptr->q == NULL)
-                    pthread_kill(ifptr->tid,SIGUSR1);
+                    pthread_cancel(ifptr->tid);
             }
             /* Set up the graceperiod alarm */
             if (graceperiod)
@@ -1962,7 +1946,7 @@ int main(int argc, char ** argv)
                 graceperiod=1;
             for (ifptr=lists.outputs;ifptr;ifptr=ifptr->next) {
                 if (ifptr->q)
-                    pthread_kill(ifptr->tid,SIGUSR1);
+                    pthread_cancel(ifptr->tid);
             }
         }
         for (ifptr=lists.dead;ifptr;ifptr=lists.dead) {
@@ -1974,7 +1958,7 @@ int main(int argc, char ** argv)
 
     /* Kill the event manager only after all other threads */
     if (lists.eventmgr && lists.eventmgr->active) {
-        pthread_kill(lists.eventmgr->tid,SIGUSR1);
+        pthread_cancel(lists.eventmgr->tid);
         pthread_join(lists.eventmgr->tid,NULL);
     }
 

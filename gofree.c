@@ -64,7 +64,7 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     iface_t *newifa;
     struct if_tcp *newift;
     int err;
-    sigset_t set,saved;
+    int oldstate;
     char addrbuf[INET_ADDRSTRLEN];   /* for debug info */
 
     if ((newifa = malloc(sizeof(iface_t))) == NULL)
@@ -76,11 +76,20 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
         return(NULL);
     }
 
+    if ((newifa->name = strdup(ifa->name)) == NULL) {
+        free(newift);
+        free(newifa);
+        return(NULL);
+    }
+
     if (((newift->fd=socket(PF_INET,SOCK_STREAM,0)) < 0) || \
             (connect(newift->fd,(struct sockaddr *)&mfd->addr,sizeof(struct sockaddr)) != 0)) {
-        /* Save errno so it isn't set to 0 by free */
+        /* Save errno so it isn't changed by close or free */
         err=errno;
+        if (newift->fd >= 0)
+            close(newift->fd);
         free(newift);
+        free(newifa->name);
         free(newifa);
         errno=err;
         return(NULL);
@@ -89,7 +98,6 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     newifa->id=ifa->id+(newift->fd&IDMINORMASK);
     newifa->direction=IN;
     newifa->type=TCP;
-    newifa->name=ifa->name;
     newifa->info=newift;
     newifa->cleanup=cleanup_tcp;
     newifa->write=write_tcp;
@@ -101,16 +109,10 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     /* Copying ofilter is unnecessary as gofree is input only */
     newifa->checksum=ifa->checksum;
     newifa->q=ifa->lists->engine->q;
-    /* disable SIGUSR1 before launching new thread to avoid it being killed
-     * while holding a mutex */
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &set, &saved);
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     link_to_initialized(newifa);
     pthread_create(tid,NULL,(void *)start_interface,(void *) newifa);
-
-    /* reset sig mask and re-enable SIGUSR1 */
-    pthread_sigmask(SIG_SETMASK,&saved,NULL);
+    restore_cancel(oldstate);
     DEBUG(3,catgets(cat,5,2,"%s: connected to MFD %s at %s port %s"),ifa->name,
             mfd->name,inet_ntop(AF_INET,(const void *)&mfd->addr.sin_addr,
             addrbuf,INET_ADDRSTRLEN),ntohs(mfd->addr.sin_port));
@@ -391,7 +393,7 @@ void gofree_server (iface_t *ifa)
                     continue;
             } else {
                 /* Connected but new connection required */
-                pthread_kill(tid,SIGUSR1);
+                pthread_cancel(tid);
                 pthread_join(tid,NULL);
             }
         }

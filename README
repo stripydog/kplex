@@ -27,6 +27,16 @@ if required. It does not create a configuration file.  The file "kplex.conf.ex"
 can be used as a starting point to create your own configuration file using the
 information contained in this README file.
 
+By default kplex is built and installed with English messages only.  To also
+install translated messages, set LANGS to a list of languages or to "all":
+make LANGS="fr de"
+make LANGS="fr de" install
+Translations are in the "msg" directory: Catalan (ca), Dutch (nl), English (en),
+French (fr), German (de) and Spanish (es), using the European forms of each
+language.  Building them requires gencat.  kplex picks a language from the
+LANG environment variable, falling back to English if no catalogue is
+installed for it.
+
 "make uninstall" will remove the kplex binary.  If you specified a non-standard
 installation location using BINDIR, specify it again for the uninstall target.
 
@@ -220,16 +230,43 @@ normally want RS232 input.
     Interface-specific options:
         filename=<device>
         baud=<baud>
+        preamble=<preamble>
         Where
             <device> is the serial device (e.g. /dev/ttyS0)
             <baud> is the baud rate.  Defaults to 4800 if unspecified
             Supported baud rates are: 4800, 9600, 19200, 38400, 57600, 115200,
             230400, 460800, and 921600.
+            <preamble> is a string of characters to send to the device once,
+            when the interface is opened, as described below.
 
 You must minimally specify a device name for a serial interface.  usb to serial
 converters often use /dev/ttyUSB0. Check your /var/adm/messages file and/or udev
 rules.  Note that normal users are often not permitted to open serial devices.  This may mean adding your user to a group which *is* allowed to read the device
 (e.g. "dialout", "uucp" or whatever).
+
+Some devices need an initialisation string before they start sending data.
+For example, the GNSS receivers in some Sierra Wireless modems only output NMEA
+after receiving "$GPS_START".  The "preamble" option sends such a string to the
+device after the serial line has been set up and before any data are sent.  It
+is sent even on input-only interfaces, in which case kplex opens the device for
+reading and writing.  The preamble is sent exactly as given: no line ending or
+checksum is added, so include any the device needs.  It uses the same escape
+syntax as the tcp "preamble" option (see "TCP Interfaces" below).  Only one
+"preamble" may be specified.  For example, in a configuration file:
+
+    [serial]
+    filename=/dev/ttyUSB1
+    direction=in
+    baud=9600
+    preamble=$GPS_START\r\n
+
+On the command line, quote the interface specification so that the shell does
+not interpret the "$" or the backslashes:
+
+    kplex 'serial:direction=in,filename=/dev/ttyUSB1,baud=9600,preamble=$GPS_START\r\n'
+
+The preamble is sent only once, when kplex starts.  If the device is reset it
+will not be sent again.
 
 
 "File" interfaces
@@ -483,7 +520,8 @@ backslash.  Any string termination must be explicitly stated, so a NULL-
 terminated string must end with "\000" or "\x00".  Care must be taken when using
 this option on the command line due to shell interpretation of escape
 characters. Only one "preamble" may be specified and this option may not be used
-with "mode=server".
+with "mode=server".  The same option is available for serial interfaces and
+slave mode pty interfaces, where it is sent once when the device is opened.
 
 If "gpsd=yes" is specified kplex will use port 2947 as a default if the "port"
 option is not specified and will set the preamble to:
@@ -738,6 +776,7 @@ too.
         owner=<user>
         group=<group>
         perm=<permissions>
+        preamble=<preamble>
         Where
             <mode> is either "master" or "slave"
             <file> is either the pty to connect to in "slave" mode or, in
@@ -750,6 +789,8 @@ too.
             <group> is the group to set the slave side of a master pty to.
             <permissions> are the permissions in octal form to set the slave
             side of a master pty to.
+            <preamble> is a string of characters to send once when a slave mode
+            pty is opened, as for serial interfaces.  Not valid in master mode.
 
 <file> must be specified in slave mode.  In master mode, kplex creates a
 master/ slave pty pair. If you give kplex a <file> it will attempt to
