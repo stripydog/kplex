@@ -291,6 +291,9 @@ int parse_json(struct gofree_mfd *mfd, char *buf, size_t len)
     char *ptr,*key,*val,*eval,*elem;
     int gotaddr=0,gotport=0,thisservice;
 
+    if (len == 0)
+        return(-1);
+
     /* This *should* be the terminating '}' or subsequent whitespace */
     buf[len-1]='\0';
 
