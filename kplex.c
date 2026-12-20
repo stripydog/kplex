@@ -1341,7 +1341,8 @@ void do_read(iface_t *ifa)
                 } else {
                     senstate=SEN_TAGPROC;
                     ptr=tbuf;
-                    countmax=TAGMAX-1;
+                    /* Leave room for the closing '\' */
+                    countmax=TAGMAX-2;
                     *ptr++=*bptr;
                     count=1;
                 }

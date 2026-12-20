@@ -1361,6 +1361,13 @@ class TagBlocks(KplexTestCase):
         self.assertTrue(all(l in (GGA, RMC) for l in out), out)
         self.assertIn(RMC, out)
 
+    def test_tag_at_length_limit(self):
+        """An 81 character TAG block overflowed the TAG buffer (KPLEX-5)"""
+        t80, t81 = (tagblock('t:' + 'x' * (n - 7)) for n in (80, 81))
+        self.assertEqual((len(t80), len(t81)), (80, 81))
+        out, = self.file_run([([t80 + GGA, t81 + RMC], '')], [''])
+        self.assertEqual(out, [GGA, RMC])
+
 
     def test_srctag_yes_named(self):
         out, = self.file_run([([GGA, VDM], '')], ['name=myout,srctag=yes'])
