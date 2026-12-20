@@ -207,9 +207,9 @@ int next_config(FILE *fp, unsigned int *line, char **var, char **val)
         }
     }
     *ptr++='\0';
-    for (;*ptr == ' ' || *ptr == '\t';ptr++)
-        if (*ptr == '\n' || *ptr == '#' || *ptr == '\0')
-            return(0);
+    for (;*ptr == ' ' || *ptr == '\t';ptr++);
+    if (*ptr == '\n' || *ptr == '#' || *ptr == '\0')
+        return(0);
     return(-1);
 }
 
