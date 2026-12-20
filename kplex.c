@@ -1078,7 +1078,8 @@ char *get_def_config()
  */
 int string2facility(char *fac)
 {
-    int facnum;
+    static const int local[] = { LOG_LOCAL0, LOG_LOCAL1, LOG_LOCAL2,
+            LOG_LOCAL3, LOG_LOCAL4, LOG_LOCAL5, LOG_LOCAL6, LOG_LOCAL7 };
 
     if (!strcasecmp(fac,"kern"))
         return(LOG_KERN);
@@ -1103,11 +1104,9 @@ int string2facility(char *fac)
     if (!strcasecmp(fac,"ftp"))
         return(LOG_FTP);
     /* if we don't map to "localX" where X is 0-7, return error */
-    if (strncasecmp(fac,"local",5) || (*fac + 6))
+    if (strncasecmp(fac,"local",5) || fac[5] < '0' || fac[5] > '7' || fac[6])
         return(-1);
-    if ((facnum = (((int) *fac+5) - 32) < 16) || facnum > 23)
-        return(-1);
-    return(facnum<<3);
+    return(local[fac[5] - '0']);
 }
 
 /*
