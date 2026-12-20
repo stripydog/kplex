@@ -460,7 +460,7 @@ iface_t *init_gofree(iface_t *ifa)
             if (ifname && strcmp(ifname,ifp->ifa_name))
                 continue;
             iffound++;
-            if (ifp->ifa_addr->sa_family == AF_INET)
+            if (ifp->ifa_addr && ifp->ifa_addr->sa_family == AF_INET)
                 break;
         }
 
