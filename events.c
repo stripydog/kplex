@@ -184,7 +184,7 @@ void stop_heartbeat(iface_t *ifp)
  * Add an event to the event manager queue
  * Args: Event type (EVT_HB only defined for now), associated info and
  *       when the event is scheduled for.  If 0, make it "now"
- * Returns: 0 on success, 1 on failure
+ * Returns: 0 on success, -1 on failure
  */
 int add_event(enum evttype etype, void *info, time_t when)
 {
@@ -193,6 +193,7 @@ int add_event(enum evttype etype, void *info, time_t when)
 
     if ((new_evt = (evt_t *) malloc(sizeof(evt_t))) == NULL) {
         logerr(errno,catgets(cat,12,2,"Failed to add new event"));
+        return(-1);
     }
 
     if (when == 0) {
@@ -211,6 +212,7 @@ int add_event(enum evttype etype, void *info, time_t when)
         new_evt->period = ((iface_t *)info)->heartbeat;
         break;
     default:
+        free(new_evt);
         return(-1);
     }
 
