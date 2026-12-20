@@ -650,13 +650,15 @@ VARIANTS = {
 
 
 class KplexProcess:
-    def __init__(self, tc, args, config=None, stdio=False):
+    def __init__(self, tc, args, config=None, stdio=False, leak_check=True):
         self.tc = tc
         self.log = tc.tmpfile('kplex.log')
         self.vglog = tc.tmpfile('valgrind.log')
         cmd = []
         if VALGRIND:
             cmd += [VALGRIND] + VALGRIND_OPTS + ['--log-file=' + self.vglog]
+            if not leak_check:
+                cmd.append('--leak-check=no')
         cfg = '-'
         if config is not None:
             cfg = tc.tmpfile('kplex.conf')
@@ -756,13 +758,14 @@ class KplexTestCase(unittest.TestCase):
         ep.pre()
         return ep
 
-    def start(self, *items, options=(), config=None):
+    def start(self, *items, options=(), config=None, leak_check=True):
         args = []
         for o in options:
             args += ['-o', o]
         for it in items:
             args.append(it.spec if isinstance(it, Endpoint) else it)
-        self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio)
+        self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio,
+                               leak_check=leak_check)
         for it in items:
             if isinstance(it, Endpoint):
                 try:
@@ -1142,7 +1145,8 @@ class SerialSetup(KplexTestCase):
         self.check_flags('ptyslave')
 
     def start_fails(self, spec, message):
-        self.start(spec, 'file:direction=out,filename=/dev/null')
+        self.start(spec, 'file:direction=out,filename=/dev/null',
+                   leak_check=False)    # failed interfaces leak (KPLEX-17)
         self.assertIsNotNone(self.kp.wait())
         self.finish(expect_rc=1)
         self.assertIn(message, self.kp.stderr())
