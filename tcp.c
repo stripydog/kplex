@@ -664,11 +664,29 @@ void tcp_server(iface_t *ifa)
     iface_thread_exit(errno);
 }
 
+/* Free what init_tcp() hasn't handed to its interface */
+static iface_t *init_tcp_failed(struct if_tcp *ift, struct preamble *preamble,
+        struct addrinfo *abase)
+{
+    if (abase)
+        freeaddrinfo(abase);
+    free_preamble(preamble);
+    if (ift->shared) {
+        free(ift->shared->host);
+        free(ift->shared->port);
+        free(ift->shared);
+    }
+    if (ift->fd >= 0)
+        close(ift->fd);
+    free(ift);
+    return(NULL);
+}
+
 iface_t *init_tcp(iface_t *ifa)
 {
     struct if_tcp *ift;
     char *host,*port,*eptr=NULL;
-    struct addrinfo hints,*connection,*abase;
+    struct addrinfo hints,*connection,*abase=NULL;
     struct servent *svent;
     struct preamble *preamble=NULL;
     int err;
@@ -707,7 +725,7 @@ iface_t *init_tcp(iface_t *ifa)
                 logerr(0,catgets(cat,10,38,
                     "Unknown tcp mode %s (must be \'client\' or \'server\')"),
                     opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             conntype=opt->val;
         } else if (!strcasecmp(opt->var,"port")) {
@@ -716,29 +734,29 @@ iface_t *init_tcp(iface_t *ifa)
             if (!flag_test(ifa,F_PERSIST)) {
                 logerr(0,catgets(cat,10,39,
                         "retry valid only valid with persist option"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             errno=0;
             if ((retry=strtol(opt->val,&eptr,0)) == 0 || (errno)) {
                 logerr(0,catgets(cat,10,40,"retry value %s out of range"),
                         opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if (*eptr != '\0') {
                 logerr(0,catgets(cat,10,41,"Invalid retry value %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"qsize")) {
             if (!(ift->qsize=atoi(opt->val))) {
                 logerr(0,catgets(cat,10,42,"Invalid queue size specified: %s"),
                         opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"keepalive")) {
             if (!flag_test(ifa,F_PERSIST)) {
                 logerr(0,catgets(cat,10,43,
                         "keepalive valid only valid with persist option"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if (!strcasecmp(opt->val,"yes"))
                 keepalive=1;
@@ -747,57 +765,57 @@ iface_t *init_tcp(iface_t *ifa)
             else {
                 logerr(0,catgets(cat,10,44,
                         "keepalive must be \"yes\" or \"no\""));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"keepcnt")) {
             if ((keepcnt=atoi(opt->val)) <= 0) {
                 logerr(0,catgets(cat,10,45,
                         "Invalid keepcnt value specified: %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"keepintvl")) {
             if ((keepintvl=atoi(opt->val)) <= 0) {
                 logerr(0,catgets(cat,10,46,
                         "Invalid keepintvl value specified: %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"keepidle")) {
             if ((keepidle=atoi(opt->val)) <= 0) {
                 logerr(0,catgets(cat,10,47,
                         "Invalid keepidle value specified: %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"timeout")) {
             if (!flag_test(ifa,F_PERSIST)) {
                 logerr(0,catgets(cat,10,48,
                         "Timeout valid only valid with persist option"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if (ifa->direction == IN) {
                 logerr(0,catgets(cat,10,49,
                         "Timout option is for sending tcp data only (not receiving)"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if ((timeout=atoi(opt->val)) <= 0) {
                 logerr(0,catgets(cat,10,50,
                         "Invalid timeout value specified: %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"sndbuf")) {
             if (!flag_test(ifa,F_PERSIST)) {
                 logerr(0,catgets(cat,10,51,
                         "sndbuf valid only valid with persist option"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if (ifa->direction == IN) {
                 logerr(0,catgets(cat,10,52,
                         "sndbuf option is for sending tcp data only (not receiving)"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if ((sndbuf=atoi(opt->val)) <= 0) {
                 logerr(0,catgets(cat,10,53,
                         "Invalid sndbuf size value specified: %s"),opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"gpsd")) {
             if (!strcasecmp(opt->val,"yes")) {
@@ -808,17 +826,17 @@ iface_t *init_tcp(iface_t *ifa)
                 gpsd=0;
             } else {
                 logerr(0,"Invalid option \"gpsd=%s\"",opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"preamble")) {
             if (preamble) {
                 logerr(0,catgets(cat,10,54,"Can only specify preamble once"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             if ((preamble=parse_preamble(opt->val)) == NULL) {
                 logerr(0,catgets(cat,10,55,"Could not parse preamble %s"),
                         opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else if (!strcasecmp(opt->var,"nodelay")) {
             if (!strcasecmp(opt->val,"no")) {
@@ -828,12 +846,12 @@ iface_t *init_tcp(iface_t *ifa)
             } else {
                 logerr(0,catgets(cat,10,56,"Invalid option \"nodelay=%s\""),
                         opt->val);
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
         } else  {
             logerr(0,catgets(cat,10,57,
                     "Unknown interface option %s\n"),opt->var);
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
     }
 
@@ -857,13 +875,13 @@ iface_t *init_tcp(iface_t *ifa)
         if (!host) {
             logerr(0,catgets(cat,10,58,
                     "Must specify address for tcp client mode\n"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
         if (gpsd) {
             if (preamble) {
                 logerr(0,catgets(cat,10,59,
                         "Can't specify preamble with proto=gpsd"));
-                return(NULL);
+                return(init_tcp_failed(ift,preamble,abase));
             }
             preamble=parse_preamble("?WATCH={\"enable\":true,\"nmea\":true}");
         }
@@ -871,19 +889,18 @@ iface_t *init_tcp(iface_t *ifa)
         if (flag_test(ifa,F_PERSIST)) {
             logerr(0,catgets(cat,10,60,
                     "persist option not valid for tcp servers"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
 
         if (preamble) {
             logerr(0,catgets(cat,10,61,
                     "preamble option not valid for servers"));
-            free_preamble(preamble);
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
 
         if (gpsd) {
             logerr(0,catgets(cat,10,62,"proto=gpsd not valid for servers"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
     }
 
@@ -907,7 +924,7 @@ iface_t *init_tcp(iface_t *ifa)
             logerr(0,catgets(cat,10,63,
                     "Lookup failed for host %s/service %s: %s"),host,port,
                     gai_strerror(err));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
     }
 
@@ -943,31 +960,31 @@ iface_t *init_tcp(iface_t *ifa)
         logerr(err,catgets(cat,10,65,"Failed to open tcp %s for %s/%s"),
                 (*conntype == 's')?catgets(cat,10,66,"server"):
                 catgets(cat,10,67,"connection"),host,port);
-        return(NULL);
+        return(init_tcp_failed(ift,preamble,abase));
     }
 
     if (flag_test(ifa,F_PERSIST)) {
         if ((ift->shared = malloc(sizeof(struct if_tcp_shared))) == NULL) {
             logerr(errno,catgets(cat,10,37,"Could not allocate memory"));
-            free(ift);
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
+        ift->shared->host=ift->shared->port=NULL;
 
         if (pthread_mutex_init(&ift->shared->t_mutex,NULL) != 0) {
             logerr(errno,catgets(cat,10,68,"tcp mutex initialisation failed"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
 
         if (pthread_cond_init(&ift->shared->fv,NULL) != 0) {
             logerr(errno,catgets(cat,10,69,
                     "tcp condition variable initialisation failed"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
 
         ift->shared->retry=retry;
         if (ift->shared->retry != retry) {
             logerr(0,catgets(cat,10,70,"retry value out of range"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
         ift->shared->host=strdup(host);
         ift->shared->port=strdup(port);
@@ -991,6 +1008,7 @@ iface_t *init_tcp(iface_t *ifa)
     }
 
     freeaddrinfo(abase);
+    abase=NULL;
 
     if (flag_test(ifa,F_PERSIST) && (connection)) {
         (void) establish_keepalive(ift);    
@@ -1000,7 +1018,7 @@ iface_t *init_tcp(iface_t *ifa)
     /* This is an unusual but supported combination */
         if (init_q(ifa, ift->qsize) < 0) {
             logerr(errno,catgets(cat,10,30,"Interface duplication failed"));
-            return(NULL);
+            return(init_tcp_failed(ift,preamble,abase));
         }
         /* Disable Nagle. Not fatal if we fail for any reason */
         if (connection) {
@@ -1018,6 +1036,7 @@ iface_t *init_tcp(iface_t *ifa)
                 do_preamble(ift->fd,preamble);
                 if (ift->shared == NULL)
                     free_preamble(preamble);
+                preamble=NULL;
             }
             ifa->read=do_read;
             ifa->write=write_tcp;
@@ -1029,7 +1048,8 @@ iface_t *init_tcp(iface_t *ifa)
         if (ifa->direction == BOTH) {
             if ((ifa->next=ifdup(ifa)) == NULL) {
                 logerr(errno,catgets(cat,10,30,"Interface duplication failed"));
-                return(NULL);
+                ifa->info=NULL;
+                return(init_tcp_failed(ift,preamble,abase));
             }
             ifa->direction=OUT;
             ifa->pair->direction=IN;
@@ -1039,6 +1059,7 @@ iface_t *init_tcp(iface_t *ifa)
         ifa->read=tcp_server;
     }
     free_options(ifa->options);
+    ifa->options=NULL;
     DEBUG(3,catgets(cat,10,73,"%s: initialised"),ifa->name);
     return(ifa);
 }

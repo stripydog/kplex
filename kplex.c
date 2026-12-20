@@ -849,6 +849,32 @@ void free_if_data(iface_t *ifa)
        }
 }
 
+/* Free an interface, and any pair it created, after its init function fails */
+static void free_failed_iface(iface_t *ifa)
+{
+    iface_t *pair=ifa->pair;
+
+    free_options(ifa->options);
+    free(ifa->name);
+    free_filter(ifa->ifilter);
+    free_filter(ifa->ofilter);
+    if (ifa->q) {
+        free(ifa->q->base);
+        free(ifa->q);
+    }
+    if (ifa->info) {
+        if (ifa->cleanup)
+            ifa->cleanup(ifa);
+        free(ifa->info);
+    }
+    free(ifa);
+    if (pair) {
+        pair->pair=NULL;
+        pair->name=NULL;
+        free_failed_iface(pair);
+    }
+}
+
 /*
  * Take an interface off the input or output iolist and place it on the "dead"
  * list waiting to be cleaned up
@@ -1767,16 +1793,15 @@ int main(int argc, char ** argv)
             logerr(0,catgets(cat,2,24,"Failed to initialize Interface %s"),
                     (ifptr->name)?ifptr->name:catgets(cat,2,25,"(unnamed)"));
             if (!flag_test(ifptr,F_OPTIONAL)) {
+                free_failed_iface(ifptr);
+                for (ifptr=ifptr2;ifptr;ifptr=ifptr2) {
+                    ifptr2=ifptr->next;
+                    free_failed_iface(ifptr);
+                }
                 timetodie++;
                 break;
             }
-            /* Free all resources associated with interface
-             * This is a bigger task than it looks.  Before the "optional"
-             * flag this was not an issue as we'd just be exiting after this
-             * Now we need to clean up properly but not yet implemented.  This
-             * is a little memory leak with each failed init attempt
-             */
-            free(ifptr);
+            free_failed_iface(ifptr);
             continue;
         }
         for (;ifptr;ifptr = ifptr->next) {

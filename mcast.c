@@ -48,6 +48,9 @@ void cleanup_mcast(iface_t *ifa)
 {
     struct if_mcast *ifb = (struct if_mcast *) ifa->info;
 
+    if (ifb->fd < 0)
+        return;
+
     if (ifa->direction == IN) {
         if (ifb->maddr.ss_family == AF_INET) {
             if (setsockopt(ifb->fd,IPPROTO_IP,IP_DROP_MEMBERSHIP,
@@ -171,12 +174,23 @@ int is_multicast(struct sockaddr *s)
     }
 }
 
+/* Free the lookups init_mcast() holds when it fails */
+static struct iface *mcast_init_failed(struct addrinfo *abase,
+        struct ifaddrs *ifap)
+{
+    if (abase)
+        freeaddrinfo(abase);
+    if (ifap)
+        freeifaddrs(ifap);
+    return(NULL);
+}
+
 struct iface *init_mcast(struct iface *ifa)
 {
     struct if_mcast *ifm;
     char *ifname;
     struct addrinfo hints,*aptr,*abase;
-    struct ifaddrs *ifap,*ifp;
+    struct ifaddrs *ifap=NULL,*ifp;
     char *host,*service;
     struct servent *svent;
     size_t qsize = DEFMCASTQSIZE;
@@ -191,6 +205,9 @@ struct iface *init_mcast(struct iface *ifa)
         return(NULL);
     }
     memset(ifm,0,sizeof(struct if_mcast));
+    ifm->fd=-1;
+    ifa->info = (void *) ifm;
+    ifa->cleanup=cleanup_mcast;
 
     ifname=host=service=NULL;
 
@@ -255,6 +272,7 @@ struct iface *init_mcast(struct iface *ifa)
     ifm->asize=aptr->ai_addrlen;
 
     freeaddrinfo(abase);
+    abase=NULL;
 
     if (ifm->maddr.ss_family == AF_INET) {
         memcpy(&ifm->mr.ipmr.imr_multiaddr,
@@ -282,7 +300,7 @@ struct iface *init_mcast(struct iface *ifa)
     if ((err=getaddrinfo(NULL,service,&hints,&abase))) {
         logerr(0,catgets(cat,6,13,"Lookup failed for bind addresss: %s"),
                 gai_strerror(err));
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
     }
 
     for (aptr=abase;aptr;aptr=aptr->ai_next)
@@ -292,14 +310,13 @@ struct iface *init_mcast(struct iface *ifa)
     if (!aptr) {
         logerr(0,catgets(cat,6,11,"No suitable address found for %s/%s"),host,
                 service);
-        freeaddrinfo(abase);
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
     }
 
     switch (is_multicast((struct sockaddr *)&ifm->maddr)) {
     case 0:
         logerr(0,catgets(cat,6,14,"%s is not a multicast address"),host);
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
     case 1:
         break;
     case 2:
@@ -310,13 +327,13 @@ struct iface *init_mcast(struct iface *ifa)
 
     if ((ifm->fd=socket(ifm->maddr.ss_family,SOCK_DGRAM,IPPROTO_UDP)) < 0) {
         logerr(errno,catgets(cat,6,15,"Could not create UDP socket"));
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
      }
 
     if (ifname) {
         if (getifaddrs(&ifap) < 0) {
                 logerr(errno,catgets(cat,6,16,"Error getting interface info"));
-                return(NULL);
+                return(mcast_init_failed(abase,ifap));
         }
         for (ifp=ifap;ifp;ifp=ifp->ifa_next) {
             if (ifname && strcmp(ifname,ifp->ifa_name))
@@ -332,13 +349,13 @@ struct iface *init_mcast(struct iface *ifa)
                         "Interface %s has no suitable local address"),ifname);
             else if (ifname)
                 logerr(0,catgets(cat,6,18,"No interface %s found"),ifname);
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
 
         if ((ifindex=if_nametoindex(ifname)) == 0) {
             logerr(0,catgets(cat,6,19,"Can't determine interface index for %s"),
                     ifname);
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
 
         if (ifm->maddr.ss_family == AF_INET) {
@@ -352,6 +369,7 @@ struct iface *init_mcast(struct iface *ifa)
         }
 
         freeifaddrs(ifap);
+        ifap=NULL;
 
         if (ifa->direction != IN) {
                 if (ifm->maddr.ss_family==AF_INET) {
@@ -359,14 +377,14 @@ struct iface *init_mcast(struct iface *ifa)
                             &ifm->mr.ipmr.imr_interface,sizeof(ifm->mr.ipmr.imr_interface)) < 0) {
                         logerr(errno,catgets(cat,6,20,
                                 "Failed to set multicast interface"));
-                        return(NULL);
+                        return(mcast_init_failed(abase,ifap));
                     }
                 } else {
                     if (setsockopt(ifm->fd,IPPROTO_IPV6,IPV6_MULTICAST_IF,
                             &ifindex,sizeof(int)) < 0) {
                         logerr(errno,catgets(cat,6,20,
                                 "Failed to set multicast interface"));
-                        return(NULL);
+                        return(mcast_init_failed(abase,ifap));
                     }
                 }
         }
@@ -379,7 +397,7 @@ struct iface *init_mcast(struct iface *ifa)
                 if (((struct sockaddr_in6 *)&ifm->maddr)->sin6_scope_id == 0) {
                     logerr(0,catgets(cat,6,21,
                             "Must specify a device with link local multicast addresses"));
-                    return(NULL);
+                    return(mcast_init_failed(abase,ifap));
                 }
                 ifm->mr.ip6mr.ipv6mr_interface = ((struct sockaddr_in6 *)
                         &ifm->maddr)->sin6_scope_id;
@@ -391,13 +409,13 @@ struct iface *init_mcast(struct iface *ifa)
 
     if (setsockopt(ifm->fd,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on)) < 0) {
         logerr(errno,catgets(cat,6,22,"Failed to set SO_REUSEADDR"));
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
     }
 
 #ifdef SO_REUSEPORT
     if (setsockopt(ifm->fd,SOL_SOCKET,SO_REUSEPORT,&on,sizeof(on)) < 0) {
         logerr(errno,catgets(cat,6,23,"Failed to set SO_REUSEPORT"));
-        return(NULL);
+        return(mcast_init_failed(abase,ifap));
     }
 #endif
 
@@ -408,7 +426,7 @@ struct iface *init_mcast(struct iface *ifa)
                 logerr(errno,catgets(cat,6,24,
                         "Failed to join multicast group %s"),
                         host);
-                return(NULL);
+                return(mcast_init_failed(abase,ifap));
             }
         } else {
             if (setsockopt(ifm->fd,IPPROTO_IPV6,IPV6_JOIN_GROUP,
@@ -416,7 +434,7 @@ struct iface *init_mcast(struct iface *ifa)
                 logerr(errno,catgets(cat,6,24,
                         "Failed to join multicast group %s"),
                         host);
-                return(NULL);
+                return(mcast_init_failed(abase,ifap));
             }
         }
     }
@@ -424,7 +442,7 @@ struct iface *init_mcast(struct iface *ifa)
     if (ifa->direction == IN) {
         if (bind(ifm->fd,aptr->ai_addr,aptr->ai_addrlen) < 0) {
             logerr(errno,catgets(cat,6,25,"Bind failed"));
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
     }
 
@@ -432,15 +450,13 @@ struct iface *init_mcast(struct iface *ifa)
         /* write queue initialization */
         if (init_q(ifa, qsize) < 0) {
             logerr(errno,catgets(cat,6,26,"Could not create queue"));
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
     }
 
     ifa->write=write_mcast;
     ifa->read=do_read;
     ifa->readbuf=read_mcast;
-    ifa->cleanup=cleanup_mcast;
-    ifa->info = (void *) ifm;
     if (ifa->direction == BOTH) {
         if (setsockopt(ifm->fd,
                 (ifm->maddr.ss_family == AF_INET)?IPPROTO_IP:IPPROTO_IPV6,
@@ -449,12 +465,12 @@ struct iface *init_mcast(struct iface *ifa)
                 sizeof(off)) < 0) {
             logerr(errno,catgets(cat,6,27,
                     "Failed to disable multicast loopback\nDon't use bi-directional interfaces with loopback interface"));
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
 
         if ((ifa->next=ifdup(ifa)) == NULL) {
             logerr(0,catgets(cat,6,28,"Interface duplication failed"));
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
 
         ifa->direction=OUT;
@@ -462,11 +478,12 @@ struct iface *init_mcast(struct iface *ifa)
         ifm = (struct if_mcast *) ifa->pair->info;
         if (bind(ifm->fd,aptr->ai_addr,aptr->ai_addrlen) < 0){
             logerr(errno,catgets(cat,6,29,"Duplicate Bind failed"));
-            return(NULL);
+            return(mcast_init_failed(abase,ifap));
         }
 
     }
     freeaddrinfo(abase);
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }

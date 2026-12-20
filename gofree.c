@@ -526,5 +526,6 @@ iface_t *init_gofree(iface_t *ifa)
     ifa->write=gofree_server;
     ifa->read=gofree_server;
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }
