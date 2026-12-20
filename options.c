@@ -217,13 +217,12 @@ struct kopts *add_option(char *var, char *val)
 {
     struct kopts *vv;
 
-    if (((vv = (struct kopts *)malloc(sizeof(struct kopts))) == NULL) ||
-            ((vv->var = strdup(var)) == NULL) ||
+    if ((vv = (struct kopts *)malloc(sizeof(struct kopts))) == NULL)
+        return (NULL);
+    if (((vv->var = strdup(var)) == NULL) ||
             ((vv->val = strdup(val)) == NULL)) {
-        if (vv->var)
-            free(vv->var);
-        if (vv)
-            free(vv);
+        free(vv->var);
+        free(vv);
         return (NULL);
     }
     vv->next = NULL;

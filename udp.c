@@ -794,7 +794,7 @@ struct iface *init_udp(struct iface *ifa)
                         "Failed to get socket source address"));
             }
             if ((ifu->ignore=(struct sockaddr_in *)
-                    malloc(sizeof(struct sockaddr_in))) < 0) {
+                    malloc(sizeof(struct sockaddr_in))) == NULL) {
                 logerr(errno,catgets(cat,11,5,"Could not allocate memory"));
                 return(NULL);
             }
