@@ -300,9 +300,10 @@ struct iface *init_bcast(struct iface *ifa)
         for (ifp=ifap;ifp;ifp=ifp->ifa_next) {
             if (!strcmp(ifname,ifp->ifa_name)) {
                 iffound++;
-                if ((ifp->ifa_addr->sa_family == AF_INET) &&
-                ((bname == NULL) || (baddr.s_addr == 0xffffffff) ||
-                (baddr.s_addr == ((struct sockaddr_in *) ifp->ifa_broadaddr)->sin_addr.s_addr)))
+                if (ifp->ifa_addr && (ifp->ifa_addr->sa_family == AF_INET) &&
+                ((bname == NULL) ? (ifp->ifa_broadaddr != NULL) :
+                ((baddr.s_addr == 0xffffffff) || (ifp->ifa_broadaddr &&
+                baddr.s_addr == ((struct sockaddr_in *) ifp->ifa_broadaddr)->sin_addr.s_addr))))
                     break;
             }
         }

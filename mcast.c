@@ -322,7 +322,7 @@ struct iface *init_mcast(struct iface *ifa)
             if (ifname && strcmp(ifname,ifp->ifa_name))
                 continue;
             iffound++;
-            if (ifp->ifa_addr->sa_family == ifm->maddr.ss_family)
+            if (ifp->ifa_addr && ifp->ifa_addr->sa_family == ifm->maddr.ss_family)
                 break;
         }
 
