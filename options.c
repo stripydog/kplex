@@ -429,6 +429,7 @@ int add_common_opt(char *var, char *val,iface_t *ifp)
         } else
             return(-2);
     } else if (!strcasecmp(var,"name")) {
+        free(ifp->name);
         if ((ifp->name=(char *)malloc(strlen(val)+1)) == NULL)
             return(-1);
         for (ptr=ifp->name;*val;)
@@ -456,6 +457,16 @@ void free_options(struct kopts *options)
         free(optr->val);
         free(optr);
     }
+}
+
+/* Free an interface which failed configuration */
+static void free_iface_config(iface_t *ifp)
+{
+    free_options(ifp->options);
+    free(ifp->name);
+    free_filter(ifp->ifilter);
+    free_filter(ifp->ofilter);
+    free(ifp);
 }
 
 iface_t *get_config(FILE *fp, unsigned int *line, enum itype type)
@@ -496,8 +507,7 @@ iface_t *get_config(FILE *fp, unsigned int *line, enum itype type)
         }
         opt=&(*opt)->next;
     }
-    free_options(ifp->options);
-    free(ifp);
+    free_iface_config(ifp);
     return(NULL);
 }
 
@@ -664,8 +674,7 @@ iface_t *parse_arg(char *arg)
     if (done)
         return(ifp);
 
-    free_options(ifp->options);
-    free(ifp);
+    free_iface_config(ifp);
     return(NULL);
 }
 

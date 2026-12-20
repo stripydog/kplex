@@ -407,11 +407,21 @@ void gofree_server (iface_t *ifa)
     }
 }
 
+static iface_t *init_gofree_failed(struct if_gofree *ifg, struct ifaddrs *ifap)
+{
+    if (ifap)
+        freeifaddrs(ifap);
+    if (ifg->fd >= 0)
+        close(ifg->fd);
+    free(ifg);
+    return(NULL);
+}
+
 iface_t *init_gofree(iface_t *ifa)
 {
     struct if_gofree *ifg;
     char *ifname=NULL;
-    struct ifaddrs *ifap,*ifp;
+    struct ifaddrs *ifap=NULL,*ifp;
     struct sockaddr_in maddr;
     int ifindex,iffound=0;
     int on=1;
@@ -430,20 +440,21 @@ iface_t *init_gofree(iface_t *ifa)
         logerr(errno,catgets(cat,5,5,"Could not allocate memory"));
         return(NULL);
     }
+    ifg->fd=-1;
 
     for(opt=ifa->options;opt;opt=opt->next) {
         if (!strcasecmp(opt->var,"device")) {
             ifname=opt->val;
         } else  {
             logerr(0,catgets(cat,5,6,"unknown interface option %s\n"),opt->var);
-            return(NULL);
+            return(init_gofree_failed(ifg,ifap));
         }
     }
 
     if (ifname) {
         if (getifaddrs(&ifap) < 0) {
                 logerr(errno,catgets(cat,5,7,"Error getting interface info"));
-                return(NULL);
+                return(init_gofree_failed(ifg,NULL));
         }
         for (ifp=ifap;ifp;ifp=ifp->ifa_next) {
             if (ifname && strcmp(ifname,ifp->ifa_name))
@@ -459,13 +470,13 @@ iface_t *init_gofree(iface_t *ifa)
                         "Interface %s has no suitable local address"),ifname);
             else if (ifname)
                 logerr(0,catgets(cat,5,9,"No interface %s found"),ifname);
-            return(NULL);
+            return(init_gofree_failed(ifg,ifap));
         }
 
         if ((ifindex=if_nametoindex(ifname)) == 0) {
             logerr(0,catgets(cat,5,10,"Can't determine interface index for %s"),
                     ifname);
-            return(NULL);
+            return(init_gofree_failed(ifg,ifap));
         }
 
         memcpy(&ifg->ipmr.imr_interface,
@@ -473,18 +484,19 @@ iface_t *init_gofree(iface_t *ifa)
                 sizeof(struct in_addr));
 
         freeifaddrs(ifap);
+        ifap=NULL;
     } else {
         ifg->ipmr.imr_interface.s_addr=INADDR_ANY;
     }
 
     if ((ifg->fd = socket(PF_INET,SOCK_DGRAM,0)) < 0) {
         logerr(errno,catgets(cat,5,11,"Could not create UDP socket"));
-        return(NULL);
+        return(init_gofree_failed(ifg,NULL));
      }
         
     if (setsockopt(ifg->fd,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on)) < 0) {
         logerr(errno,catgets(cat,5,12,"Failed to set SO_REUSEADDR"));
-        return(NULL);
+        return(init_gofree_failed(ifg,NULL));
     }
 
     maddr.sin_family=AF_INET;
@@ -497,12 +509,12 @@ iface_t *init_gofree(iface_t *ifa)
             sizeof(struct ip_mreq)) < 0) {
         logerr(errno,catgets(cat,5,13,"Failed to join multicast group %s"),
                 GOFREE_GROUP);
-        return(NULL);
+        return(init_gofree_failed(ifg,NULL));
     }
 
     if (bind(ifg->fd,(struct sockaddr *)&maddr,sizeof(struct sockaddr_in)) < 0) {
         logerr(errno,catgets(cat,5,14,"Bind failed"));
-        return(NULL);
+        return(init_gofree_failed(ifg,NULL));
     }
 
     DEBUG(3,catgets(cat,5,15,"%s listening on %s for gofree to %s port %d"),

@@ -1364,6 +1364,27 @@ class LogFacility(KplexTestCase):
                               self.run_logto(fac, 1))
 
 
+class ConfigLeaks(KplexTestCase):
+    """Rejected interfaces leaked names and filters (KPLEX-17)"""
+
+    def test_rejected_argument(self):
+        self.start('file:direction=in,filename=/dev/null',
+                   'file:direction=out,filename=/dev/null,name=out,'
+                   'ifilter=-all,ofilter=GPGGA')
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=1)
+
+    def test_rejected_config_section(self):
+        self.start(config='[file]\ndirection=in\nfilename=/dev/null\n'
+                   '[file]\ndirection=out\nname=out\nofilter=-all\nbogus\n')
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=1)
+
+    def test_repeated_name(self):
+        out, = self.file_run([([GGA], '')], ['name=a,name=b'])
+        self.assertEqual(out, [GGA])
+
+
 class TagBlocks(KplexTestCase):
 
     def parse_tag(self, line):
