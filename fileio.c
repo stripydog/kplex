@@ -253,6 +253,8 @@ char *expand_filename(const char * const format)
                 continue;
             } else {
                 if (*fptr == '%') {
+                    if (i == FNAME_MAX)
+                        return NULL;
                     buf[++i] = *fptr++;
                 }
                 dotime=1;

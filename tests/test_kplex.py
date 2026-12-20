@@ -1305,6 +1305,15 @@ class FileInterface(KplexTestCase):
         self.finish()
         self.assertEqual(out.decode().splitlines(), PAYLOAD)
 
+    def test_filenamex_percent_at_limit(self):
+        """A %% at the end of a 256 byte filenamex overflowed (KPLEX-8)"""
+        self.start('file:direction=in,filename=/dev/null',
+                   'file:direction=out,filenamex=/' + 'a' * 254 + '%%',
+                   leak_check=False)    # failed interfaces leak (KPLEX-17)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=1)
+        self.assertIn('Failed to expand filenamex', self.kp.stderr())
+
     def test_config_file(self):
         inp, outp = self.tmpfile('in'), self.tmpfile('out')
         with open(inp, 'w') as f:
