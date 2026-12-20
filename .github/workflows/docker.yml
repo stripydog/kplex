@@ -1,0 +1,90 @@
+name: docker
+
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+    branches: [develop, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64, linux/arm/v7]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # tags are needed for the version string
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Version
+        id: version
+        run: echo "version=$(git describe --tags | sed 's/^v//')" >> "$GITHUB_OUTPUT"
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            LANGS=all
+            VERSION=${{ steps.version.outputs.version }}
+          tags: kplex:test
+          load: true
+      - name: Check version and user
+        run: |
+          test "$(docker run --rm --platform ${{ matrix.platform }} kplex:test -V)" = "${{ steps.version.outputs.version }}"
+          test "$(docker image inspect -f '{{.Config.User}}' kplex:test)" = kplex
+          test "$(docker run --rm --platform ${{ matrix.platform }} --entrypoint id kplex:test -u)" != 0
+      - name: Relay a sentence
+        run: |
+          docker run -d --name kplex --platform ${{ matrix.platform }} \
+              -p 10110:10110 kplex:test tcp:mode=server,port=10110
+          python3 - <<'PY'
+          import socket, time
+          def connect():
+              for _ in range(60):
+                  try:
+                      return socket.create_connection(("127.0.0.1", 10110), 5)
+                  except OSError:
+                      time.sleep(1)
+              raise SystemExit("kplex did not start")
+          reader = connect()
+          writer = connect()
+          time.sleep(1)
+          line = b"$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n"
+          deadline = time.time() + 30
+          data = b""
+          while line not in data:
+              if time.time() > deadline:
+                  raise SystemExit("sentence not relayed, got %r" % data)
+              writer.sendall(line)
+              reader.settimeout(2)
+              try:
+                  data += reader.recv(4096)
+              except socket.timeout:
+                  pass
+          PY
+      - name: Stop cleanly
+        run: |
+          start=$(date +%s)
+          docker stop -t 20 kplex
+          elapsed=$(( $(date +%s) - start ))
+          code=$(docker inspect -f '{{.State.ExitCode}}' kplex)
+          docker logs kplex
+          echo "exit code $code after ${elapsed}s"
+          test "$code" = 0 && test "$elapsed" -lt 15
+      - name: Compose file
+        if: matrix.platform == 'linux/amd64'
+        run: touch kplex.conf && docker compose config -q

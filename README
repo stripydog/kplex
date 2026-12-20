@@ -70,17 +70,50 @@ in this README file for how to create a confiuration file.  A quick start
 example which bridges between a tcp server and a 38400 baud serial-to-usb
 connection is commented out in this example file.
 
-Installation with Docker
-------------------------
-You can build the docker image by cloning the repository and running `docker build -t kplex .`.
+Running with Docker
+-------------------
+Build an image from this directory with:
+docker build -t kplex .
+
+To include translated messages, add for example "--build-arg LANGS=all".
+The image is based on the current Debian stable release.  To use a specific
+release instead, add for example "--build-arg DEBIAN=trixie-slim".
+The image is not published to a registry, so build it yourself.  It builds for
+any platform Debian supports, including amd64, arm64 and armv7 (e.g. a
+Raspberry Pi 2 or later).
+
+The image's entry point is kplex itself, so arguments given after the image
+name are passed to kplex:
+docker run --rm -p 10110:10110 kplex tcp:mode=server
+
+kplex reads /etc/kplex.conf if it exists, so the usual way to configure it is
+to mount a configuration file there:
+docker run -d --name kplex -p 10110:10110 \
+    -v "$PWD/kplex.conf:/etc/kplex.conf:ro" kplex
+
+Notes:
+- kplex runs as user "kplex" (uid 1000), a member of the "dialout" group.  The
+  uid can be changed with "--build-arg UID=<uid>".  Any directory it writes
+  file output to must be writable by this user.
+- To use a serial device, pass it to the container, e.g.
+  "--device /dev/ttyUSB0".  If the device on the host isn't owned by group
+  "dialout" with gid 20, add its group with "--group-add <gid>".  There's no
+  need for --privileged.
+- Publish each tcp or udp port kplex listens on with -p.  udp broadcast,
+  multicast and GoFree don't work through Docker's port mapping: use
+  "--network host" for these.
+- Don't use "mode=background": kplex must stay in the foreground, where it
+  logs to standard error (see "docker logs").  "docker stop" shuts it down
+  cleanly.
 
 Using Docker Compose
 --------------------
-Copy the `kplex.conf.ex` file to `kplex.conf` and define the default options as described in the next section. 
+docker-compose.yml builds the image and runs kplex with ./kplex.conf as its
+configuration file.  Create kplex.conf first, e.g. from kplex.conf.ex, then:
+docker compose up -d
 
-If you have configured a TCP/UDP port you need to open this port in `docker-compose.yml` by uncomment/modify the port section.
-
-In case you are using a usb device you need to route the device to the container. Open the `docker-compose.yml`, uncomment and modify the volume pointing to `/dev`. You also need to uncomment `privileged: true` in ordeer for the container to access the `/dev` directory.
+Edit docker-compose.yml to change the published ports, pass in serial devices
+or use the host's network.
 
 Invocation:
 -----------
