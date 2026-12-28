@@ -1,15 +1,23 @@
-version: "3.5"
-
 services:
-               
-    kplex:
-        image: kplex:latest
-        build: https://github.com/stripydog/kplex.git
-        container_name: kplex
-        restart: always       
-#        ports:
-#            - "10110:10110"
-        volumes:
-            - ./kplex.conf:/etc/kplex.conf:ro # kplex.conf needs to be created first
-#            - /dev:/dev/ttyUSB0 # filename=<device>    
-#        privileged: true            
+  kplex:
+    build:
+      context: .
+      # args:
+      #   LANGS: all
+    image: kplex
+    container_name: kplex
+    restart: unless-stopped
+    volumes:
+      # Create kplex.conf first, e.g. from kplex.conf.ex
+      - type: bind
+        source: ./kplex.conf
+        target: /etc/kplex.conf
+        read_only: true
+    ports:
+      - "10110:10110/tcp"
+      # - "10110:10110/udp"
+    # devices:
+    #   - /dev/ttyUSB0:/dev/ttyUSB0
+    # For udp broadcast, multicast or GoFree, use the host's network instead
+    # of ports:
+    # network_mode: host
