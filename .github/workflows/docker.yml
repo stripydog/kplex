@@ -53,12 +53,22 @@ jobs:
               -p 10110:10110 kplex:test tcp:mode=server,port=10110
           python3 - <<'PY'
           import socket, time
+          # Docker's port proxy accepts connections before kplex listens, then
+          # closes them, so wait for a connection that stays open.
           def connect():
-              for _ in range(60):
+              for _ in range(120):
                   try:
-                      return socket.create_connection(("127.0.0.1", 10110), 5)
+                      s = socket.create_connection(("127.0.0.1", 10110), 5)
+                      s.settimeout(1)
+                      try:
+                          if s.recv(1) == b"":
+                              raise OSError("closed")
+                      except socket.timeout:
+                          return s
+                      s.close()
                   except OSError:
-                      time.sleep(1)
+                      pass
+                  time.sleep(1)
               raise SystemExit("kplex did not start")
           reader = connect()
           writer = connect()
