@@ -39,6 +39,7 @@ pthread_t reaper;       /* tid of thread responsible for reaping */
 int timetodie=0;        /* Set on receipt of SIGTERM or SIGINT */
 time_t graceperiod=3;   /* Grace period for unsent data before shutdown (secs)*/
 int debuglevel=0;       /* debug off by default */
+time_t dropinterval=DEFDROPINTERVAL;
 nl_catd cat;            /* i8n catalogue */
 
 /* Restore cancelability.  macOS can miss a cancel requested while it was
@@ -449,7 +450,8 @@ int init_q(iface_t *ifa, size_t size)
     sptr->next = NULL;
 
     newq->qhead = newq->qtail = NULL;
-    newq->drops=0;
+    newq->drops=newq->reported=0;
+    newq->lastreport=0;
     newq->owner=ifa;
 
     pthread_mutex_init(&newq->q_mutex,NULL);
@@ -474,6 +476,38 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
             sptr->len);
 }
 
+static void report_drops(ioqueue_t *q, unsigned long n, unsigned long total)
+{
+    if (q->owner->type == GLOBAL) {
+        DEBUG(4,catgets(cat,2,34,
+                "Sentence dropped: inputs exceed processing capacity"));
+        if (n)
+            DEBUG(1,catgets(cat,2,60,
+                    "Inputs exceed processing capacity. Sentences dropped: %lu (total %lu)"),
+                    n,total);
+    } else {
+        DEBUG(4,catgets(cat,2,33,"Sentence dropped: output %s can't keep up"),
+                q->owner->name);
+        if (n)
+            DEBUG(1,catgets(cat,2,59,
+                    "Output %s can't keep up. Sentences dropped: %lu (total %lu)"),
+                    q->owner->name,n,total);
+    }
+}
+
+static void report_total_drops(ioqueue_t *q)
+{
+    if (q->owner->type == GLOBAL) {
+        if (q->drops)
+            DEBUG(1,catgets(cat,2,62,
+                    "Total sentences dropped because inputs exceeded processing capacity: %lu"),
+                    q->drops);
+    } else if (q->drops) {
+        DEBUG(1,catgets(cat,2,61,"Total sentences dropped by output %s: %lu"),
+                q->owner->name,q->drops);
+    }
+}
+
 /*
  * Add an senblk to an ioqueue
  * Args: Pointer to senblk and Pointer to queue it is to be added to
@@ -482,7 +516,8 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
 void push_senblk(senblk_t *sptr, ioqueue_t *q)
 {
     senblk_t *tptr;
-    int dropped=0;
+    unsigned long newdrops=0,total=0;
+    time_t now;
 
     pthread_mutex_lock(&q->q_mutex);
 
@@ -499,9 +534,13 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
                contents. */
             tptr=q->qhead;
             q->qhead=q->qhead->next;
-            if (q->drops < 0)
-                q->drops++;
-            dropped=1;
+            total=++q->drops;
+            if (debuglevel >= 1 &&
+                    (now=time(NULL)) - q->lastreport >= dropinterval) {
+                newdrops=q->drops-q->reported;
+                q->reported=q->drops;
+                q->lastreport=now;
+            }
         }
     
         (void) senblk_copy(tptr,sptr);
@@ -523,10 +562,8 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
     pthread_cond_broadcast(&q->freshmeat);
     pthread_mutex_unlock(&q->q_mutex);
     /* Logging can act on a pending cancel, so not while holding q_mutex */
-    if (dropped)
-        DEBUG(4,catgets(cat,2,33,"Dropped senblk q=%s"),
-                (q->owner->name)?q->owner->name:
-                catgets(cat,2,34,"(unknown)"));
+    if (total)
+        report_drops(q,newdrops,total);
 }
 
 /*
@@ -817,6 +854,7 @@ void free_if_data(iface_t *ifa)
 {
     if ((ifa->direction == OUT) && ifa->q) {
         /* output interfaces have queues which need freeing */
+        report_total_drops(ifa->q);
         free(ifa->q->base);
         free(ifa->q);
     }
@@ -1199,6 +1237,12 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
         if (!strcasecmp(optr->var,"qsize")) {
             if(!(qsize = atoi(optr->val))) {
                 fprintf(stderr,catgets(cat,2,46,"Invalid queue size: %s\n"),
+                        optr->val);
+                exit(1);
+            }
+        } else if (!strcasecmp(optr->var,"dropinterval")) {
+            if ((dropinterval = atoi(optr->val)) <= 0) {
+                fprintf(stderr,catgets(cat,2,63,"Invalid drop interval: %s\n"),
                         optr->val);
                 exit(1);
             }
@@ -1996,6 +2040,7 @@ int main(int argc, char ** argv)
     if (pidfile)
         unlink(pidfile);
 
+    report_total_drops(engine->q);
     DEBUG(1,catgets(cat,2,31,"Kplex exiting"));
 
     catclose(cat);

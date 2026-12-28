@@ -34,6 +34,7 @@
 #define DEFSRCNAME "kplex"
 
 #define DEFQSIZE 16
+#define DEFDROPINTERVAL 60
 
 #define SENMAX 80
 /* This should be +2. Will be reduced in a future release */
@@ -69,6 +70,7 @@
 extern nl_catd cat;
 
 extern int debuglevel;
+extern time_t dropinterval;
 #define DEBUG(level,...) if (debuglevel >= level) logdebug(0, __VA_ARGS__)
 #define DEBUG2(level,...) if (debuglevel >= level) logdebug(errno, __VA_ARGS__)
 
@@ -147,7 +149,9 @@ struct ioqueue {
     pthread_mutex_t    q_mutex;
     pthread_cond_t    freshmeat;
     int active;
-    int drops;
+    unsigned long drops;
+    unsigned long reported;
+    time_t lastreport;
     senblk_t *free;
     senblk_t *qhead;
     senblk_t *qtail;
