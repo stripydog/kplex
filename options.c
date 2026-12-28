@@ -30,15 +30,6 @@ enum itype name2type(const char *str)
 {
     struct iftypedef *iftptr;
 
-    /* fudge! Special case for bcast/mcast compatibility. This is ugly:
-     * need to fix */
-    if (!strcmp(str+1,"cast")) {
-        if (*str == 'b')
-            return BCAST;
-        if (*str == 'm')
-            return MCAST;
-    }
-
     for (iftptr=iftypes; iftptr->index != END; iftptr++)
         if (!strcmp(str,iftptr->name))
             break;
@@ -611,16 +602,8 @@ iface_t *parse_arg(char *arg)
         ifp->type = TCP;
     else if (!strcasecmp(arg,"udp"))
         ifp->type = UDP;
-    else if (!strcasecmp(arg,"broadcast"))
-        ifp->type = BCAST;
-    else if (!strcasecmp(arg,"bcast"))
-        ifp->type = BCAST;
     else if (!strcasecmp(arg,"pty"))
         ifp->type = PTY;
-    else if (!strcasecmp(arg,"multicast"))
-        ifp->type = MCAST;
-    else if (!strcasecmp(arg,"mcast"))
-        ifp->type = MCAST;
 /*
     else if (!strcasecmp(arg,"seatalk"))
         ifp->type = ST;
