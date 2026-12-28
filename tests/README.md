@@ -21,8 +21,7 @@ only) and run on macOS and Linux.
 | `Catalogues` | Message catalogues in `msg/`: catgets ids are unique in the code, `msg/en` matches the code, every catalogue has the same messages as `msg/en` with the same printf conversions and newlines, and each compiles with `gencat` and is used by kplex at run time (skipped without `gencat`). |
 | `SerialSetup` | Serial and slave pty interfaces turn off software and hardware flow control without clearing unrelated line settings. |
 
-Gofree and the deprecated broadcast, bcast, multicast and mcast interface
-types are not tested. Serial interfaces are tested only through `Preamble`
+Gofree is not tested. Serial interfaces are tested only through `Preamble`
 and `SerialSetup`, using a pty in place of a serial device.
 
 ## Valgrind

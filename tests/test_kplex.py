@@ -475,14 +475,14 @@ class UdpMulticastSide(Endpoint, UdpRecvMixin):
         self.rx.close()
 
 
-class McastTypeSide(UdpMulticastSide):
-    """The deprecated "multicast" interface type rather than udp"""
+class UdpGroupSide(UdpMulticastSide):
+    """group= rather than address="""
 
     def pre(self):
         super().pre()
-        self.spec = 'multicast:' + self.opts('group=' + self.group,
-                                             'port=%d' % self.port,
-                                             'device=' + MCAST_IF[0])
+        self.spec = 'udp:' + self.opts('group=' + self.group,
+                                       'port=%d' % self.port,
+                                       'device=' + MCAST_IF[0])
 
 
 class UdpBroadcastSide(Endpoint, UdpRecvMixin):
@@ -987,22 +987,49 @@ def open_fds(pid):
     return None
 
 
-class MulticastType(KplexTestCase):
-    """Multicast interfaces read freed lookup results (KPLEX-7)"""
+class UdpGroup(KplexTestCase):
+    """group= is a synonym for address= on udp interfaces"""
 
-    def test_multicast_in(self):
-        src = self.endpoint(McastTypeSide, 'in')
+    def test_group_in(self):
+        src = self.endpoint(UdpGroupSide, 'in')
         dst = self.endpoint('file', 'out')
         self.start(src, dst)
         self.transfer(src, dst)
         self.finish()
 
-    def test_multicast_out(self):
+    def test_group_out(self):
         src = self.endpoint('file', 'in')
-        dst = self.endpoint(McastTypeSide, 'out')
+        dst = self.endpoint(UdpGroupSide, 'out')
         self.start(src, dst)
         self.transfer(src, dst)
         self.finish()
+
+
+class RemovedTypes(KplexTestCase):
+    """broadcast and multicast types were removed (KPLEX-23)"""
+
+    TYPES = ('broadcast', 'bcast', 'multicast', 'mcast')
+
+    def check_rejected(self, args):
+        p = subprocess.run([KPLEX] + args + ['file:direction=out,filename=/dev/null'],
+                           capture_output=True, timeout=TIMEOUT)
+        self.assertEqual(p.returncode, 1)
+        return p.stderr.decode('latin-1')
+
+    def test_command_line(self):
+        for t in self.TYPES:
+            with self.subTest(type=t):
+                err = self.check_rejected(['-f', '-', t + ':direction=in'])
+                self.assertIn('Unrecognised interface type ' + t, err)
+
+    def test_config_file(self):
+        for t in self.TYPES:
+            with self.subTest(type=t):
+                cfg = self.tmpfile('kplex.conf')
+                with open(cfg, 'w') as f:
+                    f.write('[%s]\ndirection=in\n' % t)
+                err = self.check_rejected(['-f', cfg])
+                self.assertIn('Error parsing config file at line 1', err)
 
 
 class TcpReconnect(KplexTestCase):
@@ -1439,9 +1466,6 @@ class InitFailureLeaks(KplexTestCase):
             % free_port(),
             'udp:direction=in,name=dut,address=127.0.0.1,type=multicast',
             'gofree:direction=in,name=dut,device=nosuchif0',
-            'multicast:direction=in,name=dut,group=127.0.0.1,port=%d'
-            % free_port(socket.SOCK_DGRAM),
-            'broadcast:direction=out,name=dut,device=nosuchif0',
         )
 
     def test_failed_start(self):
