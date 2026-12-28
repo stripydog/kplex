@@ -58,8 +58,9 @@ kplex.o: kplex.c kplex_mods.h version.h
 version.h:
 	@echo '#define VERSION "'$(BASE_VERSION)'"' > version.h
 
+# glibc's gencat decodes the UTF-8 catalogues using the locale
 %.cat: msg/%
-	gencat $@ $<
+	LC_ALL=C.UTF-8 gencat $@ $<
 
 $(LOCALES):
 

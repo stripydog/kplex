@@ -7,8 +7,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libc6-dev make \
     && rm -rf /var/lib/apt/lists/*
 
-# gencat needs a UTF-8 locale for the translated catalogues
-ENV LANG=C.UTF-8
 WORKDIR /src
 COPY . .
 
