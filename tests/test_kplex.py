@@ -661,7 +661,7 @@ VARIANTS = {
 
 
 class KplexProcess:
-    def __init__(self, tc, args, config=None, stdio=False, leak_check=True):
+    def __init__(self, tc, args, config=None, stdio=False, leak_check=True, debug=3):
         self.tc = tc
         self.log = tc.tmpfile('kplex.log')
         self.vglog = tc.tmpfile('valgrind.log')
@@ -675,7 +675,7 @@ class KplexProcess:
             cfg = tc.tmpfile('kplex.conf')
             with open(cfg, 'w') as f:
                 f.write(config)
-        cmd += [KPLEX, '-d', '3', '-f', cfg] + list(args)
+        cmd += [KPLEX, '-d', str(debug), '-f', cfg] + list(args)
         self.cmd = cmd
         self.logf = open(self.log, 'wb')
         pipe = subprocess.PIPE if stdio else subprocess.DEVNULL
@@ -769,14 +769,14 @@ class KplexTestCase(unittest.TestCase):
         ep.pre()
         return ep
 
-    def start(self, *items, options=(), config=None, leak_check=True):
+    def start(self, *items, options=(), config=None, leak_check=True, debug=3):
         args = []
         for o in options:
             args += ['-o', o]
         for it in items:
             args.append(it.spec if isinstance(it, Endpoint) else it)
         self.kp = KplexProcess(self, args, config=config, stdio=self.want_stdio,
-                               leak_check=leak_check)
+                               leak_check=leak_check, debug=debug)
         for it in items:
             if isinstance(it, Endpoint):
                 try:
@@ -1030,6 +1030,67 @@ class RemovedTypes(KplexTestCase):
                     f.write('[%s]\ndirection=in\n' % t)
                 err = self.check_rejected(['-f', cfg])
                 self.assertIn('Error parsing config file at line 1', err)
+
+
+class QueueDrops(KplexTestCase):
+    """Sentences dropped from full queues are counted and reported (KPLEX-22)"""
+
+    N = 5000
+
+    def burst(self, debug=3):
+        fifo = self.tmpfile('fifo')
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            src = self.endpoint('file', 'in')
+            self.start(src, 'file:direction=out,name=slow,qsize=4,filename=' + fifo,
+                       options=['qsize=%d' % (self.N * 2)], debug=debug)
+            # Sentences sent before the output is ready are lost without a drop
+            deadline = time.time() + TIMEOUT
+            got = b''
+            while not got:
+                self.assertLess(time.time(), deadline, self.kp.describe())
+                src.send(probe(0))
+                time.sleep(0.1)
+                try:
+                    got = os.read(fd, 65536)
+                except BlockingIOError:
+                    pass
+            os.set_blocking(src.fd, True)
+            os.write(src.fd, b''.join(('$GPGLL,4916.45,N,12311.12,W,%06d,A\r\n' % i).encode()
+                                      for i in range(self.N)))
+            src.close()
+            os.set_blocking(fd, True)
+            while True:
+                b = os.read(fd, 65536)
+                if not b:
+                    break
+                got += b
+        finally:
+            os.close(fd)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        return got.count(b'$GPGLL'), self.kp.stderr()
+
+    def test_output_drops(self):
+        received, err = self.burst()
+        self.assertIn("Output slow can't keep up. Sentences dropped: 1 (total 1)", err)
+        self.assertIn('Total sentences dropped by output slow: %d' % (self.N - received), err)
+        self.assertNotIn('inputs exceed', err.lower())
+
+    def test_silent_without_debug(self):
+        received, err = self.burst(debug=0)
+        self.assertLess(received, self.N)
+        self.assertNotIn('dropped', err.lower())
+
+    def test_bad_dropinterval(self):
+        for val in ('0', '-1', 'x'):
+            with self.subTest(val=val):
+                p = subprocess.run([KPLEX, '-f', '-', '-o', 'dropinterval=' + val,
+                                    'file:direction=in,filename=/dev/null'],
+                                   capture_output=True, timeout=TIMEOUT)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(b'Invalid drop interval: ' + val.encode(), p.stderr)
 
 
 class TcpReconnect(KplexTestCase):

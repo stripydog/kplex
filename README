@@ -172,7 +172,11 @@ where:
         "qsize": Size of the interface's output queue. Not used for input only
             interfaces.  Defaults should be fine. This should only need to be
             increased from default in the case of a bursty high-speed input
-            feeding a slow ouput.
+            feeding a slow ouput.  When the queue is full the oldest sentence
+            is dropped.  With debug level 1 or higher, kplex logs the number of
+            sentences dropped at most once every "dropinterval" seconds (see
+            global options), and the total when the interface exits.  With
+            debug level 4 or higher each drop is also logged.
         "checksum": Overrides the global checksum option for an interface. If
             set to "no", no checksum checks are performed on incoming sentences.
             If set to "yes" or "strict", incoming sentences without correct
@@ -953,7 +957,12 @@ specific to a particular interface. "global" options currently suppotred are:
 qsize=<qsize>
     Where:
     <qsize> is the size (in sentences) of kplex's central multiplexing queue
-    This should not normally need changing.
+    This should not normally need changing.  Drops from this queue mean inputs
+    exceed what kplex can process, and are logged as for interface queues.
+dropinterval=<seconds>
+    Where:
+    <seconds> is the minimum time between log messages reporting sentences
+    dropped from a full queue.  The default is 60.
 mode=<mode>
     Where:
     <mode> is either "foreground" (the default) or "background", the former
