@@ -1037,13 +1037,13 @@ class QueueDrops(KplexTestCase):
 
     N = 5000
 
-    def burst(self, debug=3):
+    def burst(self, debug=3, qsize=4):
         fifo = self.tmpfile('fifo')
         os.mkfifo(fifo)
         fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
         try:
             src = self.endpoint('file', 'in')
-            self.start(src, 'file:direction=out,name=slow,qsize=4,filename=' + fifo,
+            self.start(src, 'file:direction=out,name=slow,qsize=%d,filename=%s' % (qsize, fifo),
                        options=['qsize=%d' % (self.N * 2)], debug=debug)
             # Sentences sent before the output is ready are lost without a drop
             deadline = time.time() + TIMEOUT
@@ -1070,6 +1070,7 @@ class QueueDrops(KplexTestCase):
             os.close(fd)
         self.assertIsNotNone(self.kp.wait())
         self.finish()
+        self.got = got
         return got.count(b'$GPGLL'), self.kp.stderr()
 
     def test_output_drops(self):
@@ -1082,6 +1083,18 @@ class QueueDrops(KplexTestCase):
         received, err = self.burst(debug=0)
         self.assertLess(received, self.N)
         self.assertNotIn('dropped', err.lower())
+
+    def test_small_queues(self):
+        for qsize in (1, 2):
+            with self.subTest(qsize=qsize):
+                received, err = self.burst(qsize=qsize)
+                self.assertIn('Total sentences dropped by output slow: %d'
+                              % (self.N - received), err)
+                times = re.findall(rb'^\$GPGLL,4916\.45,N,12311\.12,W,(\d{6}),A\r?$',
+                                   self.got, re.M)
+                self.assertEqual(len(times), received)
+                times = [int(t) for t in times]
+                self.assertEqual(times, sorted(set(times)))
 
     def test_bad_dropinterval(self):
         for val in ('0', '-1', 'x'):
