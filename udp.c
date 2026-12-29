@@ -194,10 +194,11 @@ int coalesce(struct if_udp *ifu, struct msghdr * mh)
                 return(0);
             }
         }
-    } else {
+    }
+    if (!cp->offset) {
         cp->seqid = seqid;
         cp->chan = chan;
-	cp->frag = 1;
+        cp->frag = 1;
     }
     if (data) {
         memcpy(cp->buf+cp->offset,mh->msg_iov->iov_base,mh->msg_iov->iov_len);

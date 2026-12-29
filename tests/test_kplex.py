@@ -1039,6 +1039,44 @@ class Udp6(KplexTestCase):
         self.finish()
 
 
+class Coalesce(KplexTestCase):
+    """KPLEX-29"""
+
+    def test_interrupted_message(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.bind(('127.0.0.1', 0))
+        sock.settimeout(0.2)
+        src = self.endpoint('file', 'in')
+        self.start(src, 'udp:direction=out,coalesce=yes,address=127.0.0.1,port=%d'
+                   % sock.getsockname()[1])
+        deadline = time.time() + TIMEOUT
+        n = 0
+        while True:
+            self.assertLess(time.time(), deadline, self.kp.describe())
+            n += 1
+            src.send(probe(n))
+            try:
+                sock.recv(4096)
+                break
+            except socket.timeout:
+                pass
+        b1 = sentence('AIVDM,2,1,4,A,55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216,0', start='!')
+        b2 = sentence('AIVDM,2,2,4,A,88888888880,2', start='!')
+        for line in (AIVDM_2_1, b1, b2):
+            src.send(line)
+        got = []
+        while len(got) < 2 and time.time() < deadline:
+            try:
+                d = sock.recv(4096).decode('latin-1')
+            except socket.timeout:
+                continue
+            if not d.startswith(PROBE_PREFIX):
+                got.append(d)
+        self.assertEqual(got, [AIVDM_2_1 + '\r\n', b1 + '\r\n' + b2 + '\r\n'])
+        self.finish()
+
+
 class RemovedTypes(KplexTestCase):
     """broadcast and multicast types were removed (KPLEX-23)"""
 
