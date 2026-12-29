@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Total sentences dropped by output %s: %lu"
 62 "Total sentences dropped because inputs exceeded processing capacity: %lu"
 63 "Invalid drop interval: %s\n"
+64 "Could not create signal pipe"
 $set 4 fileio.c
 1 "Failed to open FIFO %s for writing\n"
 2 "Could not create queue for FIFO %s"

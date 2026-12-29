@@ -38,6 +38,7 @@ pthread_key_t ifkey;    /* Key for Thread local pointer to interface struct */
 pthread_t reaper;       /* tid of thread responsible for reaping */
 int timetodie=0;        /* Set on receipt of SIGTERM or SIGINT */
 time_t graceperiod=3;   /* Grace period for unsent data before shutdown (secs)*/
+static int sigpipe[2];
 int debuglevel=0;       /* debug off by default */
 time_t dropinterval=DEFDROPINTERVAL;
 nl_catd cat;            /* i8n catalogue */
@@ -474,6 +475,16 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
     dptr->next=NULL;
     return (senblk_t *) memcpy((void *)dptr->data,(const void *)sptr->data,
             sptr->len);
+}
+
+/* macOS sigwait() can lose a process signal, so main uses a handler and pipe */
+static void sig_to_pipe(int sig)
+{
+    unsigned char c=sig;
+    int olderrno=errno;
+
+    (void) write(sigpipe[1],&c,1);
+    errno=olderrno;
 }
 
 static void report_drops(ioqueue_t *q, unsigned long n, unsigned long total)
@@ -1601,6 +1612,8 @@ int main(int argc, char ** argv)
     struct flock *fl;
     int gotinputs=0;
     int rcvdsig;
+    unsigned char sigc;
+    struct sigaction sa;
 
     (void) init_i8n();
 
@@ -1977,6 +1990,19 @@ int main(int argc, char ** argv)
         }
     }
 
+    if (pipe(sigpipe) < 0 || fcntl(sigpipe[1],F_SETFL,O_NONBLOCK) < 0)
+        logterm(errno,catgets(cat,2,64,"Could not create signal pipe"));
+    memset(&sa,0,sizeof(sa));
+    sa.sa_handler=sig_to_pipe;
+    sa.sa_flags=SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR2,&sa,NULL);
+    sigaction(SIGALRM,&sa,NULL);
+    sigaction(SIGTERM,&sa,NULL);
+    sigaction(SIGINT,&sa,NULL);
+    /* Only this thread takes them: others inherited the blocked mask */
+    pthread_sigmask(SIG_UNBLOCK,&set,NULL);
+
     /* While there are remaining outputs, wait until something is added to the 
      * dead list, reap everything on the dead list and check for outputs again
      * until all the outputs have been reaped
@@ -1991,7 +2017,8 @@ int main(int argc, char ** argv)
              * SIGUSR2 (notifications of termination from interface threads)
              * and (later) SIGALRM to notify of the grace period expiry
              */
-            (void) sigwait(&set,&rcvdsig);
+            while (read(sigpipe[0],&sigc,1) < 0 && errno == EINTR);
+            rcvdsig=sigc;
             pthread_mutex_lock(&lists.io_mutex);
         } else {
             rcvdsig = 0;
@@ -2005,8 +2032,6 @@ int main(int argc, char ** argv)
              */
             signal(SIGTERM,SIG_IGN);
             signal(SIGINT,SIG_IGN);
-            sigdelset(&set,SIGTERM);
-            sigdelset(&set,SIGINT);
             for (ifptr=lists.inputs;ifptr;ifptr=ifptr->next) {
                 pthread_cancel(ifptr->tid);
             }
@@ -2019,7 +2044,7 @@ int main(int argc, char ** argv)
                 alarm(graceperiod);
         }
         if (rcvdsig == SIGALRM || graceperiod == 0) {
-            sigdelset(&set,SIGALRM);
+            signal(SIGALRM,SIG_IGN);
             /* Make sure we don't come back here with 0 graceperiod */
             if (graceperiod == 0)
                 graceperiod=1;
