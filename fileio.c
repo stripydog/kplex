@@ -127,6 +127,7 @@ void write_file(iface_t *ifa)
                 break;
             }
 
+            close(ifc->fd);
             if ((ifc->fd=open(ifc->filename,O_WRONLY)) < 0) {
                 logerr(errno,catgets(cat,4,6,"%s: failed to re-open %s"),
                         ifa->name,ifc->filename);
@@ -241,6 +242,8 @@ char *expand_filename(const char * const format)
                         keyword[j] = '\0';
                         break;
                     }
+                    if (keyword[j] == '\0')
+                        return NULL;
                 }
                 if (j == KEYWORD_MAX) {
                     return NULL;
@@ -447,9 +450,13 @@ iface_t *init_file (iface_t *ifa)
 
             errno=0;
             /* If file is for output and doesn't currently exist...*/
-            if (ifa->direction != IN && (ifc->fd=open(ifc->filename,
+            if (ifa->direction != IN)
+                ifc->fd=open(ifc->filename,
                         O_WRONLY|O_CREAT|O_EXCL|((append)?O_APPEND:0),
-                        (perm)?perm:0664)) >= 0) {
+                        (perm)?perm:0664);
+            if (perm)
+                (void) umask(tperm);
+            if (ifc->fd >= 0) {
                 if (gid != (gid_t) -1 || uid != (uid_t) -1) {
                     if (chown(ifc->filename,uid,gid) < 0) {
                         logerr(errno,catgets(cat,4,27,
@@ -478,9 +485,6 @@ iface_t *init_file (iface_t *ifa)
                         (ifa->direction==IN)?catgets(cat,4,32,"input"):
                         catgets(cat,4,33,"output"));
             }
-            /* reset umask: not really necessary */
-            if (perm)
-                (void) umask(tperm);
         }
     }
 

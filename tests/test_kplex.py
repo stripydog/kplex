@@ -1557,6 +1557,63 @@ class FileInterface(KplexTestCase):
         with open(outp) as f:
             self.assertEqual(f.read().splitlines(), PAYLOAD)
 
+    def test_fifo_output_reconnect(self):
+        """Each FIFO reconnect leaked an fd (KPLEX-35)"""
+        fifo = self.tmpfile('fifo')
+        os.mkfifo(fifo)
+        src = self.endpoint('file', 'in')
+        self.start(src, 'file:direction=out,persist=yes,filename=' + fifo)
+        if open_fds(self.kp.p.pid) is None:
+            self.skipTest('no way to count open files')
+        counts = []
+        n = 0
+        for _ in range(4):
+            fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                deadline = time.time() + TIMEOUT
+                got = b''
+                while not got:
+                    self.assertLess(time.time(), deadline, self.kp.describe())
+                    n += 1
+                    src.send(probe(n))
+                    time.sleep(0.1)
+                    try:
+                        got = os.read(fd, 4096)
+                    except BlockingIOError:
+                        pass
+                counts.append(open_fds(self.kp.p.pid))
+            finally:
+                os.close(fd)
+            # Write with no reader so kplex gets EPIPE and re-opens
+            src.send(GLL)
+            time.sleep(0.2 * SLOW)
+        self.assertEqual(len(set(counts)), 1, 'open files per reconnect: %s' % counts)
+        self.finish()
+
+    def test_filenamex_unterminated_keyword(self):
+        """KPLEX-35"""
+        self.start('file:direction=in,filename=/dev/null',
+                   'file:direction=out,filenamex=%s/x%%{ho' % self.tmp)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish(expect_rc=1)
+        self.assertIn('Failed to expand filenamex', self.kp.stderr())
+
+    def test_umask_restored_after_failure(self):
+        """A failed perm= output left the umask at 0 (KPLEX-35)"""
+        if os.geteuid() == 0:
+            self.skipTest('chown to root succeeds as root')
+        bad, good = self.tmpfile('out'), self.tmpfile('out')
+        old = os.umask(0o022)
+        try:
+            self.start('file:direction=in,filename=/dev/null',
+                       'file:direction=out,optional=yes,perm=600,owner=root,filename=' + bad,
+                       'file:direction=out,filename=' + good)
+        finally:
+            os.umask(old)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        self.assertEqual(os.stat(good).st_mode & 0o777, 0o644)
+
 
 class PidFile(KplexTestCase):
     """KPLEX-33"""
