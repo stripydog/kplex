@@ -7,6 +7,7 @@ import grp
 import os
 import random
 import re
+import resource
 import select
 import shutil
 import signal
@@ -1199,6 +1200,50 @@ class TcpReconnect(KplexTestCase):
             counts.append(open_fds(self.kp.p.pid))
         self.assertEqual(counts, [base] * 5)
         self.finish()
+
+    def test_server_accept_failure(self):
+        """KPLEX-37: no busy loop when accept() keeps failing"""
+        port = free_port(socket.SOCK_STREAM)
+        errpath = self.tmpfile('err')
+
+        def lim():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+        with open(errpath, 'w') as err:
+            p = subprocess.Popen([KPLEX, '-f', '-', 'file:direction=in,filename=-',
+                                  'tcp:mode=server,address=127.0.0.1,port=%d' % port],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=err, preexec_fn=lim)
+        clients = []
+        try:
+            deadline = time.time() + TIMEOUT
+            while True:
+                try:
+                    clients.append(socket.create_connection(('127.0.0.1', port), timeout=1))
+                    break
+                except OSError:
+                    self.assertLess(time.time(), deadline)
+                    time.sleep(0.05)
+            for _ in range(40):
+                c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                c.setblocking(False)
+                c.connect_ex(('127.0.0.1', port))
+                clients.append(c)
+            time.sleep(2)
+            with open(errpath) as f:
+                n = f.read().count('accept failed')
+        finally:
+            for c in clients:
+                c.close()
+            time.sleep(1)
+            p.terminate()
+            try:
+                p.wait(TIMEOUT)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            p.stdin.close()
+        self.assertGreater(n, 0)
+        self.assertLess(n, 6)
 
 
 class SerialSide(PtySlaveSide):

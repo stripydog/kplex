@@ -633,36 +633,43 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
 void tcp_server(iface_t *ifa)
 {
     int afd;
+    unsigned long id;
     socklen_t slen;
     struct if_tcp *ift=(struct if_tcp *)ifa->info;
-    iface_t * newifa;
     struct sockaddr_storage sad;
     char addrs[INET6_ADDRSTRLEN];
 
+    if (listen(ift->fd,5) < 0) {
+        logerr(errno,catgets(cat,10,74,"listen failed for %s"),ifa->name);
+        iface_thread_exit(errno);
+    }
 
-    if (listen(ift->fd,5) == 0) {
-        while(ifa->direction != NONE) {
-            slen = sizeof(struct sockaddr_storage);
-            if ((afd = accept(ift->fd,(struct sockaddr *) &sad,&slen)) < 0) {
-                afd=errno;
-                logerr(errno,catgets(cat,10,31,
-                        "accept failed for connection to %s"),ifa->name);
+    while(ifa->direction != NONE) {
+        slen = sizeof(struct sockaddr_storage);
+        if ((afd = accept(ift->fd,(struct sockaddr *) &sad,&slen)) < 0) {
+            if (errno == EINTR || errno == ECONNABORTED)
                 continue;
-            }
-    
-            if ((newifa = new_tcp_conn(afd,ifa)) == NULL) {
-                close(afd);
-                afd=-1;
-            }
-            DEBUG(3,catgets(cat,10,32,
-                    "%s: New connection id %x %ssuccessfully received from %s"),
-                    ifa->name,(newifa)?newifa->id:0,
-                    (afd<0)?catgets(cat,10,33,"un"):"",
-                    inet_ntop(sad.ss_family,(sad.ss_family == AF_INET)?
-                    (const void *) &((struct sockaddr_in *)&sad)->sin_addr:
-                    (const void *) &((struct sockaddr_in6 *)&sad)->sin6_addr,
-                    addrs,INET6_ADDRSTRLEN));
+            logerr(errno,catgets(cat,10,31,
+                    "accept failed for connection to %s"),ifa->name);
+            /* Don't spin on errors such as EMFILE */
+            mysleep(1);
+            continue;
         }
+
+        /* The new interface may already be freed after new_tcp_conn() */
+        id=ifa->id+(afd&IDMINORMASK);
+        if (new_tcp_conn(afd,ifa) == NULL) {
+            close(afd);
+            afd=-1;
+        }
+        DEBUG(3,catgets(cat,10,32,
+                "%s: New connection id %x %ssuccessfully received from %s"),
+                ifa->name,(afd<0)?0:(unsigned) id,
+                (afd<0)?catgets(cat,10,33,"un"):"",
+                inet_ntop(sad.ss_family,(sad.ss_family == AF_INET)?
+                (const void *) &((struct sockaddr_in *)&sad)->sin_addr:
+                (const void *) &((struct sockaddr_in6 *)&sad)->sin6_addr,
+                addrs,INET6_ADDRSTRLEN));
     }
     iface_thread_exit(errno);
 }

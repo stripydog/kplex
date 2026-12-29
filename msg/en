@@ -253,6 +253,7 @@ $set 10 tcp.c
 71 "%s: Initial connection to %s port %s failed"
 72 "Could not disable Nagle algorithm for tcp socket"
 73 "%s: initialised"
+74 "listen failed for %s"
 $set 11 udp.c
 1 "Could not create duplicate socket: %s"
 2 "IP_DROP_MEMBERSHIP failed"
