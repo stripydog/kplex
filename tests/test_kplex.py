@@ -444,6 +444,22 @@ class UdpUnicastSide(Endpoint, UdpRecvMixin):
         self.sock.close()
 
 
+class Udp6UnicastSide(UdpUnicastSide):
+    def pre(self):
+        self.port = free_port(socket.SOCK_DGRAM)
+        try:
+            self.sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            if self.direction == 'out':
+                self.sock.bind(('::1', self.port))
+        except OSError:
+            self.tc.skipTest('no IPv6 loopback')
+        if self.direction == 'out':
+            self.start_udp_reader(self.sock)
+        else:
+            self.dest = ('::1', self.port)
+        self.spec = 'udp:' + self.opts('address=::1', 'port=%d' % self.port)
+
+
 class UdpMulticastSide(Endpoint, UdpRecvMixin):
     def pre(self):
         if not MCAST_IF:
@@ -1000,6 +1016,24 @@ class UdpGroup(KplexTestCase):
     def test_group_out(self):
         src = self.endpoint('file', 'in')
         dst = self.endpoint(UdpGroupSide, 'out')
+        self.start(src, dst)
+        self.transfer(src, dst)
+        self.finish()
+
+
+class Udp6(KplexTestCase):
+    """IPv6 unicast udp (KPLEX-28)"""
+
+    def test_in(self):
+        src = self.endpoint(Udp6UnicastSide, 'in')
+        dst = self.endpoint('file', 'out')
+        self.start(src, dst)
+        self.transfer(src, dst)
+        self.finish()
+
+    def test_out(self):
+        src = self.endpoint('file', 'in')
+        dst = self.endpoint(Udp6UnicastSide, 'out')
         self.start(src, dst)
         self.transfer(src, dst)
         self.finish()
