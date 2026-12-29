@@ -591,8 +591,20 @@ iface_t *new_tcp_conn(int fd, iface_t *ifa)
     newifa->flags=ifa->flags;
     newifa->readbuf=read_tcp;
     newifa->lists=ifa->lists;
-    newifa->ifilter=addfilter(ifa->ifilter);
-    newifa->ofilter=addfilter(ifa->ofilter);
+    if (((newifa->ifilter=copyfilter(ifa->ifilter)) == NULL && ifa->ifilter) ||
+            ((newifa->ofilter=copyfilter(ifa->ofilter)) == NULL &&
+            ifa->ofilter)) {
+        logerr(errno,catgets(cat,10,29,"Failed to set up new connection"));
+        free_filter(newifa->ifilter);
+        if (newifa->q) {
+            free(newifa->q->base);
+            free(newifa->q);
+        }
+        free(newift);
+        free(newifa->name);
+        free(newifa);
+        return(NULL);
+    }
     newifa->checksum=ifa->checksum;
     newifa->strict=ifa->strict;
     if (ifa->direction == IN)
