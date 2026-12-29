@@ -1040,6 +1040,24 @@ class Udp6(KplexTestCase):
         self.finish()
 
 
+class UdpServiceName(KplexTestCase):
+    """A named port for a device= output used the wrong byte order (KPLEX-44)"""
+
+    def test_device_output_named_port(self):
+        if not BCAST_IF:
+            self.skipTest('no broadcast-capable IPv4 interface found')
+        try:
+            port = socket.getservbyname('ntp', 'udp')
+        except OSError:
+            self.skipTest('no ntp entry in the services database')
+        self.start('file:direction=in,filename=/dev/null',
+                   'udp:direction=out,device=%s,port=ntp' % BCAST_IF[0])
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        self.assertIn('output address %s, port %d' % (BCAST_IF[2], port),
+                      self.kp.stderr())
+
+
 class Coalesce(KplexTestCase):
     """KPLEX-29"""
 
