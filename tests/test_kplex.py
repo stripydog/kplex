@@ -1685,6 +1685,25 @@ class FileInterface(KplexTestCase):
         self.assertEqual(len(set(counts)), 1, 'open files per reconnect: %s' % counts)
         self.finish()
 
+    def test_fifo_output_heartbeat(self):
+        """heartbeat= was ignored on FIFO outputs (KPLEX-40)"""
+        fifo = self.tmpfile('fifo')
+        os.mkfifo(fifo)
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        self.start(self.endpoint('file', 'in'),
+                   'file:direction=out,heartbeat=1,filename=' + fifo)
+        got = b''
+        deadline = time.time() + TIMEOUT
+        while got.count(b'$PKPXI,HB') < 2:
+            self.assertLess(time.time(), deadline, self.kp.describe())
+            time.sleep(0.1)
+            try:
+                got += os.read(fd, 4096)
+            except BlockingIOError:
+                pass
+        self.finish()
+
     def test_filenamex_unterminated_keyword(self):
         """KPLEX-35"""
         self.start('file:direction=in,filename=/dev/null',

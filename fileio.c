@@ -63,6 +63,7 @@ void write_file(iface_t *ifa)
     int usereturn=flag_test(ifa,F_NOCR)?0:1;
     int data=0;
     int cnt=1;
+    int ret;
     struct iovec iov[2];
 
     /* ifc->fd will only be < 0 if we're opening a FIFO.
@@ -73,11 +74,18 @@ void write_file(iface_t *ifa)
                     "Failed to open FIFO %s for writing\n"),ifc->filename);
             iface_thread_exit(errno);
         }
-        if (init_q(ifa,ifc->qsize) < 0) {
+        /* The engine reads ifa->q under io_mutex */
+        pthread_mutex_lock(&ifa->lists->io_mutex);
+        ret=init_q(ifa,ifc->qsize);
+        pthread_mutex_unlock(&ifa->lists->io_mutex);
+        if (ret < 0) {
             logerr(errno,catgets(cat,4,2,"Could not create queue for FIFO %s"),
                     ifc->filename);
             iface_thread_exit(errno);
         }
+        /* main() couldn't schedule this without a queue */
+        if (ifa->heartbeat && add_event(EVT_HB,(void *)ifa,0) < 0)
+            iface_thread_exit(errno);
         DEBUG(3,catgets(cat,4,3,"%s opened FIFO %s for writing"),ifa->name,
                 ifc->filename);
     }
