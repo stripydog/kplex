@@ -506,10 +506,12 @@ struct iface *init_udp(struct iface *ifa)
                     ifu->type = UDP_MULTICAST;
                 if (ifu->addr.ss_family == AF_INET) {
                     memcpy(&ifu->mr.ipmr.imr_multiaddr,
-                    &((struct sockaddr_in *)sa)->sin_addr,ifu->asize);
+                    &((struct sockaddr_in *)sa)->sin_addr,
+                    sizeof(struct in_addr));
                 } else {
                     memcpy(&ifu->mr.ip6mr.ipv6mr_multiaddr,
-                    &((struct sockaddr_in6 *)sa)->sin6_addr,ifu->asize);
+                    &((struct sockaddr_in6 *)sa)->sin6_addr,
+                    sizeof(struct in6_addr));
                 }
 
                 break;
@@ -766,9 +768,7 @@ struct iface *init_udp(struct iface *ifa)
             }
         }
 
-        if (connect(ifu->fd,(struct sockaddr *) &ifu->addr,
-                (ifu->addr.ss_family == AF_INET6)?
-                INET6_ADDRSTRLEN:INET_ADDRSTRLEN) < 0) {
+        if (connect(ifu->fd,(struct sockaddr *) &ifu->addr,ifu->asize) < 0) {
             logerr(errno,catgets(cat,11,45,"Failed to connect"));
             return(NULL);
         }
@@ -821,7 +821,7 @@ struct iface *init_udp(struct iface *ifa)
         the length parameter tends to be ignored so if it's null terminated
         and starts at the address pointed to we're fine */
         if (setsockopt(ifu->fd,SOL_SOCKET,SO_BINDTODEVICE,ifname,
-                strlen(ifname)) == 0) {
+                strlen(ifname)) < 0) {
             DEBUG2(3,catgets(cat,11,32,"%s: BINDTODEVICE failed on device %s"),
                    ifa->name,ifname);
         } else {
@@ -883,7 +883,7 @@ struct iface *init_udp(struct iface *ifa)
         /* Linux */
         if (ifname) {
             if (setsockopt(ifu->fd,SOL_SOCKET,SO_BINDTODEVICE,ifname,
-                    strlen(ifname)) == 0) {
+                    strlen(ifname)) < 0) {
                 DEBUG2(3,catgets(cat,11,37,
                         "%s: BINDTODEVICE failed (read) to device %s"),
                         ifa->name,ifname);
