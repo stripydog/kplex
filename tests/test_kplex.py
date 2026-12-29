@@ -1871,6 +1871,21 @@ class TagBlocks(KplexTestCase):
         self._tag_output('ptyslave')
 
 
+class ChecksumLoose(KplexTestCase):
+    """KPLEX-31"""
+
+    LINES = [GLL, GLL[:-1] + ('0' if GLL[-1] != '0' else '1'), GLL[:-3], GLL[:-1]]
+    EXPECTED = [GLL, GLL[:-3]]
+
+    def test_interface(self):
+        out, = self.file_run([(self.LINES, 'checksum=loose')], [''])
+        self.assertEqual(out, self.EXPECTED)
+
+    def test_global(self):
+        out, = self.file_run([(self.LINES, '')], [''], options=['checksum=loose'])
+        self.assertEqual(out, self.EXPECTED)
+
+
 class Filters(KplexTestCase):
 
     def run_ifilter(self, flt, lines=PAYLOAD):
