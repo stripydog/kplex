@@ -1513,24 +1513,10 @@ void do_read(iface_t *ifa)
  */
 char * mkname(iface_t *ifa, unsigned int i)
 {
-    char *ptr,*dst;
     char nambuf[128];
 
-    /* auto assigned names are "_<type>-<id>", e.g. "_udp-2" */
-
-    for (ptr=iftypes[ifa->type].name,dst=nambuf,*dst++='_';*ptr;ptr++)
-        *dst++=*ptr;
-
-    *dst++='-';
-    *dst++='i';
-    *dst++='d';
-
-    do {
-        *dst++='0'+(i%10);
-        i/=10;
-    } while(i);
-
-    *dst=*(dst+1)='\0';
+    /* auto assigned names are "_<type>-id<index>", e.g. "_udp-id2" */
+    (void) snprintf(nambuf,sizeof(nambuf),"_%s-id%u",iftypes[ifa->type].name,i);
 
     /* We *could* Append stuff until a unique name was found but that's
      * unnecessary complexity.  Return simple error instead */

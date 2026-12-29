@@ -1626,6 +1626,15 @@ class FileInterface(KplexTestCase):
         self.finish()
         self.assertEqual(os.stat(out).st_gid, gid)
 
+    def test_generated_names(self):
+        """Digits of generated names were reversed from 10 up (KPLEX-43)"""
+        self.start('file:direction=in,filename=/dev/null',
+                   *['file:direction=out,filename=/dev/null'] * 11)
+        self.assertIsNotNone(self.kp.wait())
+        self.finish()
+        names = set(re.findall(r'_file-id\d+', self.kp.stderr()))
+        self.assertEqual(names, {'_file-id%d' % i for i in range(1, 13)})
+
     def test_config_file(self):
         inp, outp = self.tmpfile('in'), self.tmpfile('out')
         with open(inp, 'w') as f:
