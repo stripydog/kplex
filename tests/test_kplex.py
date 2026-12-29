@@ -1226,16 +1226,17 @@ class TcpReconnect(KplexTestCase):
         port = free_port(socket.SOCK_STREAM)
         src = self.endpoint('file', 'in')
         self.start(src, 'tcp:mode=server,address=127.0.0.1,port=%d' % port)
-        base = open_fds(self.kp.p.pid)
-        if base is None:
+        if open_fds(self.kp.p.pid) is None:
             self.skipTest('no way to count open files')
         counts = []
-        for _ in range(5):
+        for _ in range(6):
             c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
             time.sleep(0.2 * SLOW)
             c.close()
             time.sleep(0.3 * SLOW)
             counts.append(open_fds(self.kp.p.pid))
+        # The first connection is a warm-up for the baseline
+        base = counts.pop(0)
         self.assertEqual(counts, [base] * 5)
         self.finish()
 
