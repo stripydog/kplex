@@ -1802,6 +1802,66 @@ class InitFailureLeaks(KplexTestCase):
         self.finish()
 
 
+class GoFree(KplexTestCase):
+    """Connecting to and switching MFDs (KPLEX-34)"""
+
+    class Conn:
+        def __init__(self, sock):
+            self.sock = sock
+            self.spec = 'fake MFD'
+
+        def send(self, line):
+            self.sock.sendall((line + '\r\n').encode('latin-1'))
+
+    def mfd(self):
+        ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        set_reuse(ls)
+        ls.bind(('127.0.0.1', 0))
+        ls.listen(1)
+        ls.settimeout(0.2)
+        self.addCleanup(ls.close)
+        return ls
+
+    def connect(self, ls):
+        """Announce ls until kplex connects to it"""
+        port = ls.getsockname()[1]
+        msg = ('{"IP":"127.0.0.1","Services":[{"Service":"nmea-0183","Port":%d}]}\n'
+               % port).encode()
+        deadline = time.time() + TIMEOUT
+        while True:
+            self.assertLess(time.time(), deadline, self.kp.describe())
+            self.ann.sendto(msg, ('239.2.1.1', 2052))
+            try:
+                conn, _ = ls.accept()
+            except socket.timeout:
+                continue
+            self.addCleanup(conn.close)
+            return conn, port
+
+    def test_connect_and_switch(self):
+        if not MCAST_IF:
+            self.skipTest('no multicast-capable IPv4 interface found')
+        self.ann = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(self.ann.close)
+        self.ann.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
+                            socket.inet_aton(MCAST_IF[1]))
+        self.ann.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        dst = self.endpoint('file', 'out')
+        self.start('gofree:device=' + MCAST_IF[0], dst)
+        a, aport = self.connect(self.mfd())
+        self.sync(self.Conn(a), dst)
+        self.assertIn('connected to MFD at 127.0.0.1 port %d' % aport, self.kp.stderr())
+        # A different MFD is only taken over 2 s after the last connection
+        time.sleep(2.5)
+        b, bport = self.connect(self.mfd())
+        a.settimeout(TIMEOUT)
+        self.assertEqual(a.recv(4096), b'')
+        self.Conn(b).send(GLL)
+        self.assertTrue(dst.collector.wait_for(lambda ls: GLL in ls, TIMEOUT),
+                        self.kp.describe())
+        self.finish()
+
+
 class TagBlocks(KplexTestCase):
 
     def parse_tag(self, line):

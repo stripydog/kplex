@@ -105,7 +105,7 @@ $set 4 fileio.c
 37 "Filename specified more than once"
 $set 5 gofree.c
 1 "IP_DROP_MEMBERSHIP failed"
-2 "%s: connected to MFD %s at %s port %s"
+2 "%s: connected to MFD at %s port %d"
 3 "Receive failed"
 4 "gofree interfaces must be \"in\" (the default) only"
 5 "Could not allocate memory"

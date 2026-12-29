@@ -105,7 +105,7 @@ $set 4 fileio.c
 37 "Bestandsnaam meer dan één keer opgegeven"
 $set 5 gofree.c
 1 "IP_DROP_MEMBERSHIP mislukt"
-2 "%s: verbonden met MFD %s op %s poort %s"
+2 "%s: verbonden met MFD op %s poort %d"
 3 "Ontvangen mislukt"
 4 "gofree interfaces moeten alleen \"in\" (de default) zijn"
 5 "Kon geen geheugen toewijzen"

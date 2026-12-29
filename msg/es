@@ -105,7 +105,7 @@ $set 4 fileio.c
 37 "Nombre de fichero especificado más de una vez"
 $set 5 gofree.c
 1 "IP_DROP_MEMBERSHIP ha fallado"
-2 "%s: conectado al MFD %s en %s puerto %s"
+2 "%s: conectado al MFD en %s puerto %d"
 3 "Error de recepción"
 4 "Las interfaces gofree solo pueden ser de entrada (\"in\", el valor por defecto)"
 5 "No se ha podido asignar memoria"
