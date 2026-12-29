@@ -1558,6 +1558,36 @@ class FileInterface(KplexTestCase):
             self.assertEqual(f.read().splitlines(), PAYLOAD)
 
 
+class PidFile(KplexTestCase):
+    """KPLEX-33"""
+
+    def test_locked(self):
+        pidf = self.tmpfile('pid')
+        src = self.endpoint('file', 'in')
+        dst = self.endpoint('file', 'out')
+        self.start('-p', pidf, src, dst)
+        self.sync(src, dst)
+        with open(pidf) as f:
+            pid = f.read()
+        p = subprocess.run([KPLEX, '-f', '-', '-p', pidf,
+                            'file:direction=in,filename=/dev/null'],
+                           capture_output=True, timeout=TIMEOUT)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('currently lock by pid %s\n' % pid, p.stderr.decode())
+        self.finish()
+
+    def test_relative_background(self):
+        subprocess.run([KPLEX, '-f', '-', '-p', 'rel.pid', '-o', 'mode=background',
+                        'file:direction=in,filename=/dev/null',
+                        'file:direction=out,filename=/dev/null'],
+                       cwd=self.tmp, timeout=TIMEOUT, check=True)
+        pidf = os.path.join(self.tmp, 'rel.pid')
+        deadline = time.time() + TIMEOUT
+        while os.path.exists(pidf) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(pidf))
+
+
 class LogFacility(KplexTestCase):
     """logto=localN was always rejected (KPLEX-14)"""
 

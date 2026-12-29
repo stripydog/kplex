@@ -1739,15 +1739,16 @@ int main(int argc, char ** argv)
         fl->l_start=0;
         fl->l_len=0;
 
-        if ((err=fcntl(pfd,F_SETLK,fl)) < 0) {
-            if (errno == EACCES || err == EAGAIN ) {
+        if (fcntl(pfd,F_SETLK,fl) < 0) {
+            if (errno == EACCES || errno == EAGAIN) {
+                (void) fcntl(pfd,F_GETLK,fl);
                 fprintf(stderr,catgets(cat,2,13,
                         "pid file %s currently lock by pid %d\n"),pidfile,
-                        (int) fl->l_pid); 
+                        (int) fl->l_pid);
             } else {
                 fprintf(stderr,catgets(cat,2,14,
                         "Could not lock pid file %s: %s\n"),pidfile,
-                        strerror(err));
+                        strerror(errno));
             }
             exit(1);
         }
@@ -1759,6 +1760,10 @@ int main(int argc, char ** argv)
         }
 
         dprintf(pfd,"%d",getpid());
+
+        /* Background mode changes directory before we unlink this */
+        if (*pidfile != '/' && (tmpbuf=realpath(pidfile,NULL)) != NULL)
+            pidfile=tmpbuf;
     }
 
     if (ifg->flags & K_BACKGROUND) {
