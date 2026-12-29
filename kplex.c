@@ -515,7 +515,7 @@ static void report_total_drops(ioqueue_t *q)
  */
 void push_senblk(senblk_t *sptr, ioqueue_t *q)
 {
-    senblk_t *tptr;
+    senblk_t *tptr=NULL;
     unsigned long newdrops=0,total=0;
     time_t now;
 
@@ -531,9 +531,9 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
             q->free=q->free->next;
         } else {
             /* ...if not steal from the head of the queue, dropping previous
-               contents. */
-            tptr=q->qhead;
-            q->qhead=q->qhead->next;
+               contents. If the reader holds the only senblk, drop this one */
+            if ((tptr=q->qhead) && (q->qhead=tptr->next) == NULL)
+                q->qtail=NULL;
             total=++q->drops;
             if (debuglevel >= 1 &&
                     (now=time(NULL)) - q->lastreport >= dropinterval) {
@@ -542,7 +542,9 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
                 q->lastreport=now;
             }
         }
-    
+    }
+
+    if (tptr) {
         (void) senblk_copy(tptr,sptr);
     
         /* If there is anything on the queue already, set it's "next" member
