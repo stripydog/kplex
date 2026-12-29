@@ -437,7 +437,7 @@ struct iface *init_udp(struct iface *ifa)
     if (!service) {
         if ((svent = getservbyname("nmea-0183","udp")) != NULL) {
             service=svent->s_name;
-            port=svent->s_port;
+            port=ntohs(svent->s_port);
         } else {
             service=DEFPORTSTRING;
             port=DEFPORT;
@@ -445,7 +445,7 @@ struct iface *init_udp(struct iface *ifa)
     } else if (!address) {
         if ((port=strtol(service,&eptr,0)) <= 0 || port >= 65536 || *eptr != '\0') {
             if ((svent = getservbyname(service,"udp")) != NULL)
-                port=svent->s_port;
+                port=ntohs(svent->s_port);
             else
                 port=DEFPORT;
         }
