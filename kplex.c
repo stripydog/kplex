@@ -1238,6 +1238,7 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
     struct kopts *optr;
     size_t qsize=DEFQSIZE;
     struct if_engine *ifg = (struct if_engine *) e_info->info;
+    char *eptr;
 
     if (e_info->options) {
         for (optr=e_info->options;optr->next;optr=optr->next);
@@ -1283,8 +1284,9 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
                 debuglevel = (int) (*optr->val - '0');
             }
         } else if (!strcasecmp(optr->var,"graceperiod")) {
-            if (((graceperiod=(time_t) strtoumax(optr->val,NULL,0)) == 0) &&
-                    (errno)) {
+            errno=0;
+            graceperiod=(time_t) strtoumax(optr->val,&eptr,0);
+            if (errno || eptr == optr->val || *eptr) {
                 fprintf(stderr,catgets(cat,2,50,
                         "Bad value for graceperiod: %s\n"),
                         optr->val);

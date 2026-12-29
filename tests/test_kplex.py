@@ -1508,6 +1508,18 @@ class StartupErrors(unittest.TestCase):
         self.assertIn('a used as name for more than one interface', err)
         self.assertIn('Failed to associate interface name and id\n', err)
 
+    def test_bad_graceperiod(self):
+        self.check(['-o', 'graceperiod=x', 'file:direction=in,filename=/dev/null'])
+
+    def test_graceperiod_zero(self):
+        """graceperiod=0 was rejected (KPLEX-42)"""
+        p = subprocess.run([KPLEX, '-f', '-', '-o', 'graceperiod=0',
+                            'file:direction=in,filename=/dev/null',
+                            'file:direction=out,filename=/dev/null'],
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=TIMEOUT)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
 
 class Catalogues(unittest.TestCase):
     """Message catalogues in msg/ agree with the code and with each other"""
