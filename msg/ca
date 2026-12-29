@@ -253,6 +253,7 @@ $set 10 tcp.c
 71 "%s: error en la connexió inicial a %s port %s"
 72 "No s'ha pogut desactivar l'algorisme de Nagle per al sòcol tcp"
 73 "%s: inicialitzat"
+74 "listen ha fallat per a %s"
 $set 11 udp.c
 1 "No s'ha pogut crear un sòcol duplicat: %s"
 2 "IP_DROP_MEMBERSHIP ha fallat"

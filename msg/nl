@@ -253,6 +253,7 @@ $set 10 tcp.c
 71 "%s: Initiële verbinding naar %s poort %s mislukt"
 72 "Kon Nagle algoritme niet uitschakelen voor tcp socket"
 73 "%s: geïnitialiseerd"
+74 "luisteren mislukt voor %s"
 $set 11 udp.c
 1 "Kon geen dubbele socket: %s aanmaken"
 2 "IP_DROP_MEMBERSHIP mislukt"

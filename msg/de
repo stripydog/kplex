@@ -253,6 +253,7 @@ $set 10 tcp.c
 71 "%s: erste Verbindung zu %s Port %s fehlgeschlagen"
 72 "Nagle-Algorithmus konnte für den TCP-Socket nicht deaktiviert werden"
 73 "%s: initialisiert"
+74 "listen für %s fehlgeschlagen"
 $set 11 udp.c
 1 "Duplikat des Sockets konnte nicht angelegt werden: %s"
 2 "IP_DROP_MEMBERSHIP fehlgeschlagen"

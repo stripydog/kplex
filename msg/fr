@@ -253,6 +253,7 @@ $set 10 tcp.c
 71 "%s : échec de la connexion initiale à %s port %s"
 72 "Impossible de désactiver l'algorithme de Nagle pour le socket tcp"
 73 "%s : initialisé"
+74 "Échec de listen pour %s"
 $set 11 udp.c
 1 "Impossible de créer un socket en double : %s"
 2 "Échec de IP_DROP_MEMBERSHIP"
