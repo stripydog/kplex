@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Total de frases descartadas por la salida %s: %lu"
 62 "Total de frases descartadas porque las entradas superaban la capacidad de procesamiento: %lu"
 63 "Intervalo de frases descartadas no válido: %s\n"
+64 "No se ha podido crear la tubería de señales"
 $set 4 fileio.c
 1 "No se ha podido abrir la FIFO %s para escritura\n"
 2 "No se ha podido crear la cola para la FIFO %s"

@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Total des phrases abandonnées par la sortie %s : %lu"
 62 "Total des phrases abandonnées car les entrées dépassaient la capacité de traitement : %lu"
 63 "Intervalle des phrases abandonnées incorrect : %s\n"
+64 "Impossible de créer le tube de signaux"
 $set 4 fileio.c
 1 "Impossible d'ouvrir la FIFO %s en écriture\n"
 2 "Impossible de créer la file d'attente pour la FIFO %s"

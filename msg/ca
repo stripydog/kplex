@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Total de frases descartades per la sortida %s: %lu"
 62 "Total de frases descartades perquè les entrades superaven la capacitat de processament: %lu"
 63 "Interval de frases descartades no vàlid: %s\n"
+64 "No s'ha pogut crear la canonada de senyals"
 $set 4 fileio.c
 1 "No s'ha pogut obrir la FIFO %s per a escriptura\n"
 2 "No s'ha pogut crear la cua per a la FIFO %s"

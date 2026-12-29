@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Insgesamt von Ausgabe %s verworfene Sätze: %lu"
 62 "Insgesamt verworfene Sätze, weil die Eingaben die Verarbeitungskapazität überstiegen: %lu"
 63 "Ungültiges Intervall für verworfene Sätze: %s\n"
+64 "Signal-Pipe konnte nicht erstellt werden"
 $set 4 fileio.c
 1 "FIFO %s konnte nicht zum Schreiben geöffnet werden\n"
 2 "Warteschlange für FIFO %s konnte nicht angelegt werden"

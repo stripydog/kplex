@@ -65,6 +65,7 @@ $set 2 kplex.c
 61 "Totaal aantal door uitvoer %s weggegooide zinnen: %lu"
 62 "Totaal aantal weggegooide zinnen doordat de invoer de verwerkingscapaciteit overschreed: %lu"
 63 "Ongeldig interval voor weggegooide zinnen: %s\n"
+64 "Kon signaalpijp niet aanmaken"
 $set 4 fileio.c
 1 "Openen FIFO %s om te schrijven mislukt\n"
 2 "Kon voor FIFO %s geen wachtrij aanmaken"

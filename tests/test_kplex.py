@@ -1239,6 +1239,17 @@ class TcpReconnect(KplexTestCase):
         self.assertEqual(counts, [base] * 5)
         self.finish()
 
+    def test_sigterm_after_disconnect(self):
+        """SIGTERM as a client disconnected could be lost on macOS (KPLEX-38)"""
+        for _ in range(6):
+            port = free_port(socket.SOCK_STREAM)
+            src = self.endpoint('file', 'in')
+            self.start(src, 'tcp:mode=server,address=127.0.0.1,port=%d' % port)
+            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            time.sleep(0.3 * SLOW)
+            c.close()
+            self.finish()
+
     def test_server_accept_failure(self):
         """KPLEX-37: no busy loop when accept() keeps failing"""
         port = free_port(socket.SOCK_STREAM)
