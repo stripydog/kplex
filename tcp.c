@@ -531,7 +531,8 @@ void delayed_connect(iface_t *ifa)
     pthread_mutex_lock(&ift->shared->t_mutex);
     pthread_cleanup_push(unlock_mutex,&ift->shared->t_mutex);
 
-    ret = do_connect(ifa);
+    /* The pair may already have connected for both of us */
+    ret = (ift->fd < 0)?do_connect(ifa):0;
 
     pthread_cleanup_pop(1);
 

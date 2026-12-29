@@ -1239,6 +1239,33 @@ class TcpReconnect(KplexTestCase):
     def test_client_both(self):
         self.run_reconnects('both')
 
+    def test_fromstart_both_connects_once(self):
+        """direction=both connected twice if the server started late (KPLEX-45)"""
+        port = free_port(socket.SOCK_STREAM)
+        dst = self.endpoint('file', 'out')
+        self.start(dst, 'tcp:mode=client,persist=fromstart,retry=1,'
+                   'address=127.0.0.1,port=%d' % port)
+        time.sleep(1.5 * SLOW)
+        ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        set_reuse(ls)
+        ls.bind(('127.0.0.1', port))
+        ls.listen(5)
+        self.addCleanup(ls.close)
+        ls.settimeout(TIMEOUT)
+        conn, _ = ls.accept()
+        self.addCleanup(conn.close)
+        ls.settimeout(2 * SLOW)
+        try:
+            extra, _ = ls.accept()
+            extra.close()
+            self.fail('kplex made a second connection')
+        except socket.timeout:
+            pass
+        conn.sendall((GLL + '\r\n').encode('latin-1'))
+        self.assertTrue(dst.collector.wait_for(lambda ls: GLL in ls, TIMEOUT),
+                        self.kp.describe())
+        self.finish()
+
     def test_server_disconnects(self):
         """KPLEX-30"""
         port = free_port(socket.SOCK_STREAM)
