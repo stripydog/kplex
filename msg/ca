@@ -105,7 +105,7 @@ $set 4 fileio.c
 37 "Nom de fitxer especificat més d'una vegada"
 $set 5 gofree.c
 1 "IP_DROP_MEMBERSHIP ha fallat"
-2 "%s: connectat al MFD %s a %s port %s"
+2 "%s: connectat al MFD a %s port %d"
 3 "Error de recepció"
 4 "Les interfícies gofree només poden ser d'entrada (\"in\", el valor per defecte)"
 5 "No s'ha pogut assignar memòria"

@@ -105,7 +105,7 @@ $set 4 fileio.c
 37 "Dateiname mehr als einmal angegeben"
 $set 5 gofree.c
 1 "IP_DROP_MEMBERSHIP fehlgeschlagen"
-2 "%s: mit MFD %s unter %s Port %s verbunden"
+2 "%s: mit MFD unter %s Port %d verbunden"
 3 "Empfang fehlgeschlagen"
 4 "gofree-Schnittstellen können nur \"in\" (die Voreinstellung) sein"
 5 "Speicher konnte nicht reserviert werden"

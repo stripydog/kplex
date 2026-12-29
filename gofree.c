@@ -53,33 +53,33 @@ void cleanup_gofree(iface_t *ifa)
 }
 
 /* Create a new TCP connection to a gofree MFD and a thread to handle it
- * Args: pointer to thread id (to be filled in), pointer to mfd structure and
- *     pointer to the gofree interface spawning this connection
- * Returns: pointer to the new tcp interface structure on success, NULL on
- *     failure
- * Side Effects: pthread_t pointed to by tid is filled in with new thread's id
+ * Args: pointer to mfd structure and pointer to the gofree interface spawning
+ *     this connection
+ * Returns: id of the new tcp interface on success, 0 on failure
  */
-iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
+unsigned long new_gofree_conn(struct gofree_mfd *mfd, iface_t *ifa)
 {
     iface_t *newifa;
     struct if_tcp *newift;
+    unsigned long id;
+    pthread_t tid;
     int err;
     int oldstate;
     char addrbuf[INET_ADDRSTRLEN];   /* for debug info */
 
     if ((newifa = malloc(sizeof(iface_t))) == NULL)
-        return(NULL);
+        return(0);
     memset(newifa,0,sizeof(iface_t));
 
     if ((newift = (struct if_tcp *) malloc(sizeof(struct if_tcp))) == NULL) {
         free(newifa);
-        return(NULL);
+        return(0);
     }
 
     if ((newifa->name = strdup(ifa->name)) == NULL) {
         free(newift);
         free(newifa);
-        return(NULL);
+        return(0);
     }
 
     if (((newift->fd=socket(PF_INET,SOCK_STREAM,0)) < 0) || \
@@ -92,10 +92,10 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
         free(newifa->name);
         free(newifa);
         errno=err;
-        return(NULL);
+        return(0);
     }
     newift->shared=NULL;
-    newifa->id=ifa->id+(newift->fd&IDMINORMASK);
+    id=newifa->id=ifa->id+(newift->fd&IDMINORMASK);
     newifa->direction=IN;
     newifa->type=TCP;
     newifa->info=newift;
@@ -111,13 +111,29 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     newifa->q=ifa->lists->engine->q;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     link_to_initialized(newifa);
-    pthread_create(tid,NULL,(void *)start_interface,(void *) newifa);
+    pthread_create(&tid,NULL,(void *)start_interface,(void *) newifa);
     restore_cancel(oldstate);
-    DEBUG(3,catgets(cat,5,2,"%s: connected to MFD %s at %s port %s"),ifa->name,
-            mfd->name,inet_ntop(AF_INET,(const void *)&mfd->addr.sin_addr,
+    DEBUG(3,catgets(cat,5,2,"%s: connected to MFD at %s port %d"),ifa->name,
+            inet_ntop(AF_INET,(const void *)&mfd->addr.sin_addr,
             addrbuf,INET_ADDRSTRLEN),ntohs(mfd->addr.sin_port));
 
-    return(newifa);
+    return(id);
+}
+
+/* Find a gofree connection by id. io_mutex must be held
+ * The reaper joins its thread, so it is found by id rather than tid
+ */
+static iface_t *find_gofree_conn(iface_t *ifa, unsigned long id)
+{
+    iface_t *ptr;
+
+    for (ptr=ifa->lists->initialized;ptr;ptr=ptr->next)
+        if (ptr->id == id)
+            return(ptr);
+    for (ptr=ifa->lists->inputs;ptr;ptr=ptr->next)
+        if (ptr->id == id)
+            return(ptr);
+    return(NULL);
 }
 
 /* Actually we don't do any dup-ing: gofree is one-way */
@@ -359,8 +375,8 @@ void gofree_server (iface_t *ifa)
     struct if_gofree *ifg=(struct if_gofree *)ifa->info;
     char msgbuf[RECVBUFSZ];
     struct gofree_mfd currmfd,newmfd;
-    pthread_t tid;
-    int isConnected=0;
+    iface_t *conn;
+    unsigned long connid=0;
     int newconn;
     ssize_t len;
     struct sockaddr sa;
@@ -381,7 +397,7 @@ void gofree_server (iface_t *ifa)
         if (parse_json(&newmfd,msgbuf,len) != 0)
             continue;
 
-        if (isConnected != 0) {
+        if (connid != 0) {
             newconn=0;
 
             if ((newmfd.addr.sin_addr.s_addr != currmfd.addr.sin_addr.s_addr) ||
@@ -390,19 +406,22 @@ void gofree_server (iface_t *ifa)
                     newconn=1;
                 }
             }
-            if (!newconn) {
-                if (pthread_kill(tid,0) == 0)
-                    /* Connection thread is still running */
-                    continue;
-            } else {
+            pthread_mutex_lock(&ifa->lists->io_mutex);
+            if ((conn=find_gofree_conn(ifa,connid)) && newconn) {
                 /* Connected but new connection required */
-                pthread_cancel(tid);
-                pthread_join(tid,NULL);
+                if (conn->tid)
+                    pthread_cancel(conn->tid);
+                else
+                    conn->direction=NONE;
             }
+            pthread_mutex_unlock(&ifa->lists->io_mutex);
+            if (conn && !newconn)
+                /* Connection is still running */
+                continue;
         }
         /* create new tcp connection */
         newmfd.addr.sin_family=AF_INET;
-        isConnected = (new_gofree_conn(&tid,&newmfd,ifa) == NULL)?0:1;
+        connid = new_gofree_conn(&newmfd,ifa);
         memcpy(&currmfd,&newmfd,sizeof(struct gofree_mfd));
     }
 }
