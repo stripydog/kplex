@@ -362,6 +362,8 @@ int add_common_opt(char *var, char *val,iface_t *ifp)
             ifp->checksum=CKSM_STRICT;
         } else if (!strcasecmp(val,"no")) {
             ifp->checksum=CKSM_NO;
+        } else if (!strcasecmp(val,"loose")) {
+            ifp->checksum=CKSM_LOOSE;
         } else if (!strcasecmp(val,"add")) {
             ifp->checksum=CKSM_ADD;
         } else if (!strcasecmp(val,"addonly")) {

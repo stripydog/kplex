@@ -1284,6 +1284,8 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
                 e_info->checksum=CKSM_STRICT;
             else if (!strcasecmp(optr->val,"no"))
                 e_info->checksum=CKSM_NO;
+            else if (!strcasecmp(optr->val,"loose"))
+                e_info->checksum=CKSM_LOOSE;
             else if (!strcasecmp(optr->val,"add"))
                 e_info->checksum=CKSM_ADD;
             else if (!strcasecmp(optr->val,"addonly"))
