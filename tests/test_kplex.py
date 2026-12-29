@@ -1135,6 +1135,24 @@ class TcpReconnect(KplexTestCase):
     def test_client_both(self):
         self.run_reconnects('both')
 
+    def test_server_disconnects(self):
+        """KPLEX-30"""
+        port = free_port(socket.SOCK_STREAM)
+        src = self.endpoint('file', 'in')
+        self.start(src, 'tcp:mode=server,address=127.0.0.1,port=%d' % port)
+        base = open_fds(self.kp.p.pid)
+        if base is None:
+            self.skipTest('no way to count open files')
+        counts = []
+        for _ in range(5):
+            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            time.sleep(0.2 * SLOW)
+            c.close()
+            time.sleep(0.3 * SLOW)
+            counts.append(open_fds(self.kp.p.pid))
+        self.assertEqual(counts, [base] * 5)
+        self.finish()
+
 
 class SerialSide(PtySlaveSide):
     """A serial interface on a pty the test creates"""
