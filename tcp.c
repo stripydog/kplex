@@ -58,6 +58,9 @@ void cleanup_tcp(iface_t *ifa)
         pthread_mutex_destroy(&ift->shared->t_mutex);
         pthread_cond_destroy(&ift->shared->fv);
         free(ift->shared);
+    } else if (ifa->pair) {
+        /* The pair shares the fd and closes it */
+        return;
     }
 
     close(ift->fd);
