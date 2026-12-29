@@ -1265,7 +1265,7 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
             if ((*optr->val < '0') || (*optr->val > '9') || *(optr->val+1)) {
                 fprintf(stderr,catgets(cat,2,49,
                         "Bad debug level \"%s\": Must be 0-9\n"),optr->val);
-                exit(0);
+                exit(1);
             } else {
                 debuglevel = (int) (*optr->val - '0');
             }
@@ -1310,7 +1310,7 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
         } else {
             fprintf(stderr,catgets(cat,2,54,
                     "Warning: Unrecognized option \'%s\'\n"),optr->var);
-            exit(0);
+            exit(1);
         }
     }
 
@@ -1828,7 +1828,7 @@ int main(int argc, char ** argv)
         }
 
         if (insertname(ifptr->name,ifptr->id) < 0)
-            logterm(errno,catgets(cat,2,23,
+            logterm(0,catgets(cat,2,23,
                     "Failed to associate interface name and id"));
 
         ifptr->lists = &lists;

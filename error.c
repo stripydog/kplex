@@ -157,8 +157,7 @@ void logterm(int err, char *fmt, ...)
     va_start(ap,fmt);
     logerr2(err,fmt,ap);
     va_end(ap);
-    err=1;
-    pthread_exit(&err);
+    exit(1);
 }
 
 void logtermall(int err, char *fmt, ...)

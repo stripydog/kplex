@@ -1327,6 +1327,28 @@ def code_messages():
     return msgs
 
 
+class StartupErrors(unittest.TestCase):
+    """Fatal startup errors exit with status 1 (KPLEX-32)"""
+
+    def check(self, args):
+        p = subprocess.run([KPLEX, '-f', '-'] + args, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=TIMEOUT)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        return p.stderr.decode('latin-1')
+
+    def test_bad_debuglevel(self):
+        self.check(['-o', 'debuglevel=x', 'file:direction=in,filename=/dev/null'])
+
+    def test_unknown_option(self):
+        self.check(['-o', 'bogus=1', 'file:direction=in,filename=/dev/null'])
+
+    def test_duplicate_name(self):
+        err = self.check(['file:direction=in,filename=/dev/null,name=a',
+                          'file:direction=out,filename=/dev/null,name=a'])
+        self.assertIn('a used as name for more than one interface', err)
+        self.assertIn('Failed to associate interface name and id\n', err)
+
+
 class Catalogues(unittest.TestCase):
     """Message catalogues in msg/ agree with the code and with each other"""
 
