@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "sortida"
 40 "interfície"
 41 "connexió"
-42 "No es pot consultar el fitxer de configuració d'OSX"
-43 "L'ús de %s per a la configuració de kplex està obsolet.\nMoveu aquest fitxer a ~/%s per eliminar aquest avís"
 44 "Interfície \'%s\' desconeguda a les regles de filtratge"
 45 "Interfície \'%s\' desconeguda a les regles de commutació per error"
 46 "Mida de cua no vàlida: %s\n"

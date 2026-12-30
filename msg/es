@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "salida"
 40 "interfaz"
 41 "conexión"
-42 "No se puede consultar el fichero de configuración de OSX"
-43 "El uso de %s para la configuración de kplex está obsoleto.\nMueva este fichero a ~/%s para eliminar este aviso"
 44 "Interfaz \'%s\' desconocida en las reglas de filtrado"
 45 "Interfaz \'%s\' desconocida en las reglas de conmutación por error"
 46 "Tamaño de cola no válido: %s\n"

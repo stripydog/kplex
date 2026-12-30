@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "uitvoer"
 40 "interface"
 41 "verbinding"
-42 "Kan niet zoeken in OSX configuratie bestand"
-43 "Gebruik van %s is verouderd voor kplex configuratie.\nVerwijder dit bestand tot ~/%s om deze waarschuwing te onderdrukken"
 44 "Onbekende interface \'%s\' in filterregels"
 45 "Onbekende interface \'%s\' in failover regels"
 46 "Ongeldige wachtrij grootte: %s\n"

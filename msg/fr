@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "sortie"
 40 "interface"
 41 "connexion"
-42 "Impossible d'interroger le fichier de configuration OSX"
-43 "L'utilisation de %s pour la configuration de kplex est obsolète.\nDéplacez ce fichier vers ~/%s pour supprimer cet avertissement"
 44 "Interface \'%s\' inconnue dans les règles de filtrage"
 45 "Interface \'%s\' inconnue dans les règles de basculement"
 46 "Taille de file d'attente incorrecte : %s\n"

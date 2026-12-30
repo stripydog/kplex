@@ -130,11 +130,7 @@ information.
 interfaces are defined. If not specified, kplex will look for its configuration
 in the following locations and use the first file found:
 * A location specified in the KPLEXCONF environment variable
-* OSX ONLY: ~/Library/Preferences/kplex.ini.  This location is for backwards
-  compatibility, will not be supported in the next major release and its use is
-  discouraged.
-* OS ONLY: ~/Library/Preferences/kplex.conf
-* ~/.kplex.con
+* ~/.kplex.conf
 * /etc/kplex.conf
 
 Specifying filename as "-" disables looking for the default configuration files.

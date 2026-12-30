@@ -19,8 +19,6 @@
 
 #ifdef __APPLE__
 #include <AvailabilityMacros.h>
-#define KPLEXHOMECONFOSX "Library/Preferences/kplex.conf"
-#define KPLEXOLDHOMECONFOSX "Library/Preferences/kplex.ini"
 #endif
 
 #define KPLEXHOMECONF ".kplex.conf"

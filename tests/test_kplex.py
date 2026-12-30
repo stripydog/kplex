@@ -1566,6 +1566,38 @@ class StartupErrors(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class ConfigLocations(unittest.TestCase):
+    """OS X specific config locations are no longer read (KPLEX-49)"""
+
+    def run_home(self, *paths):
+        if os.path.exists('/etc/kplex.conf'):
+            self.skipTest('/etc/kplex.conf exists')
+        with tempfile.TemporaryDirectory() as home:
+            outs = []
+            for i, path in enumerate(paths):
+                out = os.path.join(home, 'out%d' % i)
+                cfg = os.path.join(home, path)
+                os.makedirs(os.path.dirname(cfg), exist_ok=True)
+                with open(cfg, 'w') as f:
+                    f.write('[file]\nfilename=/dev/null\ndirection=in\n'
+                            '[file]\nfilename=%s\ndirection=out\n' % out)
+                outs.append(out)
+            env = {k: v for k, v in os.environ.items() if k != 'KPLEXCONF'}
+            env['HOME'] = home
+            subprocess.run([KPLEX], env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=TIMEOUT)
+            return [os.path.exists(o) for o in outs]
+
+    def test_osx_locations_ignored(self):
+        for path in ('Library/Preferences/kplex.ini',
+                     'Library/Preferences/kplex.conf'):
+            with self.subTest(path=path):
+                self.assertEqual(self.run_home(path), [False])
+
+    def test_home_config_read(self):
+        self.assertEqual(self.run_home('.kplex.conf'), [True])
+
+
 class Catalogues(unittest.TestCase):
     """Message catalogues in msg/ agree with the code and with each other"""
 
