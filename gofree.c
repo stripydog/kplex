@@ -108,6 +108,9 @@ unsigned long new_gofree_conn(struct gofree_mfd *mfd, iface_t *ifa)
     newifa->ifilter=addfilter(ifa->ifilter);
     /* Copying ofilter is unnecessary as gofree is input only */
     newifa->checksum=ifa->checksum;
+    newifa->strict=ifa->strict;
+    /* Other flags would make read_tcp() try to reconnect */
+    newifa->flags=ifa->flags&F_NOCR;
     newifa->q=ifa->lists->engine->q;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     link_to_initialized(newifa);
@@ -341,6 +344,7 @@ int parse_json(struct gofree_mfd *mfd, char *buf, size_t len)
                 return(-1);
             while ((elem = get_next_json_elem(&val)) != NULL) {
                 thisservice=0;
+                mfd->addr.sin_port=0;
                 for (;;) {
                     if ((key = next_json_key(&elem)) == NULL)
                         break;
