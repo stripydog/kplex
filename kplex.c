@@ -1148,43 +1148,6 @@ char *get_def_config()
         }
         strcpy(buf,confptr);
         strcat(buf,"/");
-
-#ifdef KPLEXHOMECONFOSX
-/*
- * Deprecate OSX specific config file.  This seemed like a good idea at the time
- * but has no apparent advantage  over ~/.kplex.conf
- */
-        int doosxconf=1;
-        size_t osxlen,baselen;
-
-        if ((osxlen=strlen(KPLEXHOMECONFOSX)) <
-                (baselen=strlen(KPLEXOLDHOMECONFOSX))) {
-            osxlen=baselen;
-        }
-
-        if ((strlen(KPLEXHOMECONF)) < osxlen) {
-            if ((buf = realloc(buf,(baselen=strlen(buf))+osxlen+1)) == NULL) {
-                perror(catgets(cat,2,42,"Can't query OSX config file"));
-                doosxconf=0;
-            }
-        }
-
-        if (doosxconf) {
-            strcat(buf,KPLEXOLDHOMECONFOSX);
-            if (!access(buf,F_OK)) {
-                logwarn(catgets(cat,2,43,
-                        "Use of %s is deprecated for kplex config.\nPlease move this file to ~/%s to suppress this warning"),
-                        buf,KPLEXHOMECONF);
-                return(buf);
-            }
-            strcpy(buf+baselen,KPLEXHOMECONFOSX);
-            if (!access(buf,F_OK)) {
-                return(buf);
-            }
-            buf[baselen]='\0';
-        }
-#endif
-
         strcat(buf,KPLEXHOMECONF);
         if (!access(buf,F_OK))
             return(buf);

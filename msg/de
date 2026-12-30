@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "Ausgabe"
 40 "Schnittstelle"
 41 "Verbindung"
-42 "OSX-Konfigurationsdatei kann nicht abgefragt werden"
-43 "Die Verwendung von %s für die kplex-Konfiguration ist veraltet.\nBitte verschieben Sie diese Datei nach ~/%s, um diese Warnung zu unterdrücken"
 44 "Unbekannte Schnittstelle \'%s\' in den Filterregeln"
 45 "Unbekannte Schnittstelle \'%s\' in den Failover-Regeln"
 46 "Ungültige Warteschlangengröße: %s\n"

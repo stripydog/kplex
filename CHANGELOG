@@ -7,6 +7,8 @@ v1.5:
 * Prevent bi-directional udp broadcast interfaces re-reading transmitted data
 * BREAKING: Removed the deprecated broadcast, bcast, multicast and mcast
   interface types. Use udp instead (group= is accepted as a synonym for address=)
+* BREAKING: OS X no longer reads ~/Library/Preferences/kplex.ini or
+  ~/Library/Preferences/kplex.conf. Move the file to ~/.kplex.conf
 
 v1.4: January 6th 2019
 * Fixed crash with checksumming enabled

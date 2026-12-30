@@ -43,8 +43,6 @@ $set 2 kplex.c
 39 "output"
 40 "interface"
 41 "connection"
-42 "Can't query OSX config file"
-43 "Use of %s is deprecated for kplex config.\nPlease move this file to ~/%s to suppress this warning"
 44 "Unknown interface \'%s\' in filter rules"
 45 "Unknown interface \'%s\' in failover rules"
 46 "Invalid queue size: %s\n"
