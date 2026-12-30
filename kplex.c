@@ -1031,6 +1031,53 @@ sfilter_t *addfilter(sfilter_t *filter)
 }
 
 /*
+ * Get a filter for a new connection.  Rate limit state is per connection
+ * Args: pointer to the listening interface's filter
+ * Returns: the shared filter, or a copy if it has rate limits. NULL on error
+ */
+sfilter_t *copyfilter(sfilter_t *filter)
+{
+    sfilter_t *newf;
+    sf_rule_t *rptr,**nptr;
+
+    if (!filter)
+        return(NULL);
+
+    for (rptr=filter->rules;rptr;rptr=rptr->next)
+        if (rptr->type == LIMIT)
+            break;
+    if (filter->type != FILTER || rptr == NULL)
+        return(addfilter(filter));
+
+    if ((newf=(sfilter_t *) malloc(sizeof(sfilter_t))) == NULL)
+        return(NULL);
+    newf->type=FILTER;
+    newf->refcount=1;
+    newf->rules=NULL;
+    pthread_mutex_init(&newf->lock,NULL);
+
+    for (nptr=&newf->rules,rptr=filter->rules;rptr;rptr=rptr->next) {
+        if ((*nptr=(sf_rule_t *) malloc(sizeof(sf_rule_t))) == NULL) {
+            free_filter(newf);
+            return(NULL);
+        }
+        memcpy(*nptr,rptr,sizeof(sf_rule_t));
+        (*nptr)->next=NULL;
+        if (rptr->type == LIMIT) {
+            if (((*nptr)->info.limit=(struct ratelimit *)
+                    malloc(sizeof(struct ratelimit))) == NULL) {
+                free_filter(newf);
+                return(NULL);
+            }
+            memset((*nptr)->info.limit,0,sizeof(struct ratelimit));
+            (*nptr)->info.limit->timeout=rptr->info.limit->timeout;
+        }
+        nptr=&(*nptr)->next;
+    }
+    return(newf);
+}
+
+/*
  * Duplicate an interface
  * Used when creating IN/OUT pair for bidirectional communication
  * Args: pointer to interface to be duplicated

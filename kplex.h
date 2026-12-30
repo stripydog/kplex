@@ -342,6 +342,7 @@ void stop_heartbeat(iface_t *);
 struct evtmgr *init_evtmgr();
 void proc_events(void *);
 sfilter_t *addfilter(sfilter_t *);
+sfilter_t *copyfilter(sfilter_t *);
 int senfilter(senblk_t *,sfilter_t *);
 int checkcksum(senblk_t *, enum cksm);
 unsigned long namelookup(char *);

@@ -2280,6 +2280,39 @@ class Filters(KplexTestCase):
         self.expect(fout, [RMC, GGA, RMC, GGA])
         self.finish()
 
+    def test_limit_rule_per_tcp_connection(self):
+        """tcp server connections shared one rate limit (KPLEX-41)"""
+        port = free_port(socket.SOCK_STREAM)
+        fin = self.endpoint('file', 'in')
+        self.start(fin, 'tcp:mode=server,direction=out,address=127.0.0.1,'
+                   'port=%d,ofilter=~GPRMC/3600' % port)
+        clients = []
+        for _ in range(2):
+            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            c.settimeout(0.2 * SLOW)
+            self.addCleanup(c.close)
+            clients.append(c)
+        got = [b'', b'']
+
+        def read_all():
+            for i, c in enumerate(clients):
+                try:
+                    got[i] += c.recv(4096)
+                except socket.timeout:
+                    pass
+        deadline = time.time() + TIMEOUT
+        n = 0
+        while not all(PROBE_PREFIX.encode() in g for g in got):
+            self.assertLess(time.time(), deadline, self.kp.describe())
+            n += 1
+            fin.send(probe(n))
+            read_all()
+        self.send_all(fin, [RMC, RMC])
+        time.sleep(QUIET)
+        read_all()
+        self.assertEqual([g.count(b'$GPRMC') for g in got], [1, 1])
+        self.finish()
+
     def test_limit_rule_ifilter_with_deny(self):
         out, = self.file_run([([RMC, GGA, RMC, DBT, RMC], 'ifilter=~GPRMC/3600:-all')],
                              [''])
