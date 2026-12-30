@@ -1919,15 +1919,17 @@ class GoFree(KplexTestCase):
         self.addCleanup(ls.close)
         return ls
 
+    def announce(self, services):
+        msg = '{"IP":"127.0.0.1","Services":[%s]}\n' % services
+        self.ann.sendto(msg.encode(), ('239.2.1.1', 2052))
+
     def connect(self, ls):
         """Announce ls until kplex connects to it"""
         port = ls.getsockname()[1]
-        msg = ('{"IP":"127.0.0.1","Services":[{"Service":"nmea-0183","Port":%d}]}\n'
-               % port).encode()
         deadline = time.time() + TIMEOUT
         while True:
             self.assertLess(time.time(), deadline, self.kp.describe())
-            self.ann.sendto(msg, ('239.2.1.1', 2052))
+            self.announce('{"Service":"nmea-0183","Port":%d}' % port)
             try:
                 conn, _ = ls.accept()
             except socket.timeout:
@@ -1935,7 +1937,8 @@ class GoFree(KplexTestCase):
             self.addCleanup(conn.close)
             return conn, port
 
-    def test_connect_and_switch(self):
+    def setUp(self):
+        super().setUp()
         if not MCAST_IF:
             self.skipTest('no multicast-capable IPv4 interface found')
         self.ann = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1943,6 +1946,8 @@ class GoFree(KplexTestCase):
         self.ann.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
                             socket.inet_aton(MCAST_IF[1]))
         self.ann.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+
+    def test_connect_and_switch(self):
         dst = self.endpoint('file', 'out')
         self.start('gofree:device=' + MCAST_IF[0], dst)
         a, aport = self.connect(self.mfd())
@@ -1956,6 +1961,29 @@ class GoFree(KplexTestCase):
         self.Conn(b).send(GLL)
         self.assertTrue(dst.collector.wait_for(lambda ls: GLL in ls, TIMEOUT),
                         self.kp.describe())
+        self.finish()
+
+    def test_strict(self):
+        """Connections ignored strict= (KPLEX-46)"""
+        dst = self.endpoint('file', 'out')
+        self.start('gofree:strict=yes,device=' + MCAST_IF[0], dst)
+        a, _ = self.connect(self.mfd())
+        a.sendall((GLL + '\n').encode())
+        self.sync(self.Conn(a), dst)
+        self.assertNotIn(GLL, dst.collector.lines)
+        self.finish()
+
+    def test_nmea_service_without_port(self):
+        """A port from another service was used (KPLEX-46)"""
+        dst = self.endpoint('file', 'out')
+        self.start('gofree:device=' + MCAST_IF[0], dst)
+        wrong = self.mfd()
+        for _ in range(5):
+            self.announce('{"Service":"other","Port":%d},{"Service":"nmea-0183"}'
+                          % wrong.getsockname()[1])
+            time.sleep(0.1)
+        self.connect(self.mfd())
+        self.assertRaises(socket.timeout, wrong.accept)
         self.finish()
 
 
