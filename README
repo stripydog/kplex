@@ -1,5 +1,6 @@
 kplex: A multiplexer for various nmea 0183 interfaces
-Copyright Keith Young 2012-2020 <stripydog7@gmail.com>
+Copyright Keith Young 2012-2026 <stripydog7@gmail.com>
+https://github.com/stripydog/kplex
 Blurb:
 Details of the GPLv3 under which this software is distributed can be found in
 the file COPYING in this directory.
@@ -22,7 +23,7 @@ make -D BINDIR=/usr/sw/bin install
 alternatively if using sh/ksh/bash:
 BINDIR=/usr/sw/bin make install
 
-The "install" target does not install a start script. Tihs must be done manually
+The "install" target does not install a start script. This must be done manually
 if required. It does not create a configuration file.  The file "kplex.conf.ex"
 can be used as a starting point to create your own configuration file using the
 information contained in this README file.
@@ -40,10 +41,16 @@ installed for it.
 "make uninstall" will remove the kplex binary.  If you specified a non-standard
 installation location using BINDIR, specify it again for the uninstall target.
 
-If you want to have kplex start on boot, kplex.init is an example init script
-for debian-derived systems. It expects kplex to be installed in /usr/bin
-and a configuration file in /etc/kplex.conf. Change these as
-necessary, install by copying kplex.init to /etc/init.d/kplex and run:
+If you want to have kplex start on boot on a system using systemd, kplex.service
+is an example unit file. It expects kplex to be installed in /usr/bin. Install
+it with:
+cp kplex.service /etc/systemd/system/
+systemctl enable --now kplex
+
+kplex.init is an example init script for older debian-derived systems. It
+expects kplex to be installed in /usr/bin and a configuration file in
+/etc/kplex.conf. Change these as necessary, install by copying kplex.init to
+/etc/init.d/kplex and run:
 update-rc.d kplex defaults
 to create symlinks in the appropriate rc.d directories.
 
@@ -56,19 +63,26 @@ means adding the user to the "dialout" group.
 
 From .deb file
 --------------
-If you've installed from a debian binary package, the startup script and binary
-are installed for you. The default start script is not configured to run at
-boot time but can be made to do so using update-rc.d(8). The start script runs
-kplex as root but this is not recommended.  Instead create a user (e.g.
-"kplex") and change the RUN_AS_USER definition in /etc/init.d/kplex to specify
-that kplex run as that user. Be sure to add this user to the group which owns
-the serial ports (normally "dialout" on modern debian-based systems).
+Packages for Raspberry Pi OS (Legacy), 32-bit (all Raspberry Pi models) and
+64-bit, are published at https://github.com/stripydog/kplex-debian/releases.
+Download the one for your system and install it with, for example:
+sudo apt install ./kplex_<version>_armhf.deb
 
-The configuration file the .deb installation installs in /etc/kplex.conf
-actually does nothing (all directives are commented out).  Read the instructions
-in this README file for how to create a confiuration file.  A quick start
-example which bridges between a tcp server and a 38400 baud serial-to-usb
-connection is commented out in this example file.
+The package installs a systemd unit but does not enable or start it.  The
+configuration file it installs in /etc/kplex.conf actually does nothing (all
+directives are commented out).  Read the instructions in this README file for
+how to create a configuration file.  A quick start example which bridges between
+a tcp server and a 38400 baud serial-to-usb connection is commented out in this
+example file.  Then start kplex, and have it start at boot, with:
+sudo systemctl enable --now kplex
+
+The unit runs kplex as root but this is not recommended.  Instead create a user
+(e.g. "kplex") and run "sudo systemctl edit kplex" to add:
+[Service]
+User=kplex
+SupplementaryGroups=dialout
+"dialout" is the group which owns the serial ports on Raspberry Pi OS.  kplex
+then cannot use network ports below 1024.
 
 Running with Docker
 -------------------
@@ -620,7 +634,7 @@ between two instances of kplex.
 
 Bi-directional broadcast interfaces will ignore sentences they transmit in
 order to minimize the possibility of data loops.  When specifying multiple
-interfaces which may send or recive data transmitted to the same broadcast
+interfaces which may send or receive data transmitted to the same broadcast
 address, care should be taken to avoid data loops and consequent broadcast
 storms.
 
@@ -679,6 +693,9 @@ GoFree does not support bi-directional nmea-0183 connections so all gofree
 interfaces have an implicit "direction=in" option. It is an error to specify
 "direction=out" for a gofree interface.  Any output filters specified for a
 gofree interface are ignored.
+
+Connections made by a gofree interface take its "strict" and "eol" options.
+Like other network interfaces, they default to "strict=yes".
 
 Pseudo Terminal (pty) interfaces
 --------------------------------
@@ -813,7 +830,8 @@ rule (ie prepended by a "-"), the sentence is dropped.  If the rule was a
 "limit" rule, the sentence is passed if and only if time in seconds since the
 last time a sentence matching this that rule was allowed to pass was equal to
 or greater than the number of seconds following the "/" in the rule
-specification.
+specification.  Each connection to a tcp server has its own limit, so every
+client receives sentences at the limited rate.
 
 If no rules are matched the sentence is allowed.  Thus a filter
 such as:
@@ -1005,7 +1023,8 @@ failover=<failover specification>
     above.
 graceperiod=<secs>
     Where <secs> is the number of seconds to wait for output to be cleanly sent
-    before termination when kplex shuts down (default 3).
+    before termination when kplex shuts down (default 3).  0 means kplex
+    exits without waiting.
 
 As an example, the first example from the "example usage" section above could
 be specified in a configuration file:
