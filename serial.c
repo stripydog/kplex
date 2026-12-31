@@ -445,6 +445,27 @@ struct iface *init_serial (struct iface *ifa)
 }
 
 /*
+ * Set up a pty's line discipline
+ * Args: serial interface info, baud rate
+ * Returns: 0 on success, -1 on failure
+ */
+static int pty_setup(struct if_serial *ifs, int baud)
+{
+    int ret;
+
+    if ((ret=ttysetup(ifs->fd,&ifs->otermios,baud,0)) < 0) {
+        if (ret == -1) {
+            if (tcsetattr(ifs->fd,TCSANOW,&ifs->otermios) < 0) {
+                logerr(errno,catgets(cat,8,23,"Failed to reset serial line"));
+            }
+        }
+        return(-1);
+    }
+    ifs->saved=1;
+    return(0);
+}
+
+/*
  * Initialise a pty interface. For inputs, this is equivalent to init_serial
  * Args: string specifying the interface and pointer to (incomplete) interface
  * Returns: Completed interface structure
@@ -587,6 +608,9 @@ struct iface *init_pty (struct iface *ifa)
                 return(serial_init_failed(preamble));
             }
         }
+        /* Before the link exists, so nothing can open the slave mid setup */
+        if (pty_setup(ifs,baud) < 0)
+            return(serial_init_failed(preamble));
         if (devname) {
         /* Device name has been specified: Create symlink to slave */
             if (lstat(devname,&statbuf) == 0) {
@@ -639,20 +663,12 @@ struct iface *init_pty (struct iface *ifa)
                 devname,(ifa->direction==IN)?catgets(cat,8,20,"input"):
                 (ifa->direction==OUT)?catgets(cat,8,21,"output"):
                 catgets(cat,8,22,"input/output"));
+        if (pty_setup(ifs,baud) < 0)
+            return(serial_init_failed(preamble));
     }
 
     free_options(ifa->options);
     ifa->options=NULL;
-
-    if ((ret=ttysetup(ifs->fd,&ifs->otermios,baud,0)) < 0) {
-        if (ret == -1) {
-            if (tcsetattr(ifs->fd,TCSANOW,&ifs->otermios) < 0) {
-                logerr(errno,catgets(cat,8,23,"Failed to reset serial line"));
-            }
-        }
-        return(serial_init_failed(preamble));
-    }
-    ifs->saved=1;
 
     if (preamble) {
         ret=do_preamble(ifs->fd,preamble);
