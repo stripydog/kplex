@@ -30,7 +30,7 @@
 
 /* Message catalogue location passed from Makefile */
 #ifndef SHAREDIR
-#define SHAREDIR "/usr/share/kplex"
+#define SHAREDIR "/usr/local/share/kplex"
 #endif
 
 /* Globals. Sadly. Used in signal handlers so few other simple options */

@@ -16,8 +16,13 @@ next step.  If you're using FreeBSD or some other system where GNU make is not
 default, you make have to type "gmake" instead.  There's only one executable
 ("kplex").
 
-"make install" will install kplex into /usr/bin on Linux systems, /usr/local/bin
-on other systems. You can change this by setting BINDIR. ie to install to
+"make install" will install kplex under /usr/local, with the kplex executable in
+/usr/local/bin. To install it somewhere else, set PREFIX, using the same value
+for both steps as the location of translated messages is compiled in:
+make PREFIX=/usr
+make PREFIX=/usr install
+Run "make clean" first if you have already built kplex with a different PREFIX.
+To change only where the executable goes, set BINDIR. ie to install to
 /usr/sw/bin use:
 make -D BINDIR=/usr/sw/bin install
 alternatively if using sh/ksh/bash:
@@ -38,17 +43,19 @@ language.  Building them requires gencat.  kplex picks a language from the
 LANG environment variable, falling back to English if no catalogue is
 installed for it.
 
-"make uninstall" will remove the kplex binary.  If you specified a non-standard
-installation location using BINDIR, specify it again for the uninstall target.
+"make uninstall" will remove kplex.  If you specified a non-standard
+installation location using PREFIX or BINDIR, specify it again for the uninstall
+target.  Earlier versions installed into /usr on Linux: to remove one, use
+"make PREFIX=/usr uninstall".
 
 If you want to have kplex start on boot on a system using systemd, kplex.service
-is an example unit file. It expects kplex to be installed in /usr/bin. Install
-it with:
+is an example unit file. It expects kplex to be installed in /usr/local/bin.
+Install it with:
 cp kplex.service /etc/systemd/system/
 systemctl enable --now kplex
 
 kplex.init is an example init script for older debian-derived systems. It
-expects kplex to be installed in /usr/bin and a configuration file in
+expects kplex to be installed in /usr/local/bin and a configuration file in
 /etc/kplex.conf. Change these as necessary, install by copying kplex.init to
 /etc/init.d/kplex and run:
 update-rc.d kplex defaults
