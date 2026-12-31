@@ -9,6 +9,9 @@ v1.5:
   interface types. Use udp instead (group= is accepted as a synonym for address=)
 * BREAKING: OS X no longer reads ~/Library/Preferences/kplex.ini or
   ~/Library/Preferences/kplex.conf. Move the file to ~/.kplex.conf
+* BREAKING: "make install" now installs into /usr/local on Linux. Remove an
+  older version with "make PREFIX=/usr uninstall", or keep using /usr by
+  building and installing with PREFIX=/usr
 
 v1.4: January 6th 2019
 * Fixed crash with checksumming enabled
