@@ -9,11 +9,11 @@
 # Short-Description: Start kplex NMEA 0183 multiplexer
 ### END INIT INFO
 
-PATH=/sbin:/bin:/usr/sbin:/usr/bin
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
 . /lib/lsb/init-functions
 
-DAEMON=/usr/bin/kplex
+DAEMON=/usr/local/bin/kplex
 KPLEXCONF=/etc/kplex.conf
 PIDFILE=/var/run/kplex.pid
 RUN_AS_USER=root

@@ -1,5 +1,7 @@
 *.o
 *.swp
+*.cat
 kplex
 core
 version.h
+__pycache__/

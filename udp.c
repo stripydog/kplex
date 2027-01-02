@@ -1,6 +1,6 @@
 /* udp.c
  * This file is part of kplex
- * Copyright Keith Young 2015 - 2016
+ * Copyright Keith Young 2015 - 2021
  * For copying information see the file COPYING distributed with this software
  *
  * UDP interfaces
@@ -12,19 +12,13 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 
-#define CBUFSIZ 128
-
-static struct ignore_addr {
-    struct sockaddr_in iaddr;
-    unsigned short port;
-    int refcnt;
-    int writers;
-    struct ignore_addr *next;
-} *ignore;
+#define CBUFSIZ 810
 
 struct coalesce {
     size_t offset;
-    size_t seqid;
+    unsigned char seqid;
+    unsigned char frag;
+    unsigned char chan;
     char buf[CBUFSIZ];
 };
 
@@ -37,7 +31,7 @@ struct if_udp {
         struct ip_mreq ipmr;
         struct ipv6_mreq ip6mr;
     } mr;
-    struct ignore_addr *ignore;
+    struct sockaddr_in *ignore;
     struct coalesce *coalesce;
 };
 
@@ -60,6 +54,9 @@ void *ifdup_udp(void *ifa)
 
     /* In-bound connections don't need pointer to coalesce buffer */
     newif->coalesce = NULL;
+    /* Out-bound connections don't need the ignore list */
+    oldif->ignore = NULL;
+
 
     /* Whole new file descriptor to bind() to.  Not an issue for Linux but
      * for some other platforms (e.g. OS X) we can't send with a multicast /
@@ -67,7 +64,8 @@ void *ifdup_udp(void *ifa)
      * address bound */
 
      if ((newif->fd = socket(oldif->addr.ss_family,SOCK_DGRAM,IPPROTO_UDP)) <0){
-        logwarn("Could not create duplicate socket: %s",strerror(errno));
+        logwarn(catgets(cat,11,1,"Could not create duplicate socket: %s"),
+                strerror(errno));
         free(newif);
         return(NULL);
     }
@@ -78,43 +76,39 @@ void *ifdup_udp(void *ifa)
 void cleanup_udp(iface_t *ifa)
 {
     struct if_udp *ifu = (struct if_udp *) ifa->info;
-    struct ignore_addr *igp;
 
-    if (ifu->type == UDP_MULTICAST && ifa->direction == IN) {
+    if (ifu->type == UDP_MULTICAST && ifa->direction == IN && ifu->fd >= 0) {
         if (ifu->addr.ss_family == AF_INET) {
             if (setsockopt(ifu->fd,IPPROTO_IP,IP_DROP_MEMBERSHIP,
                     &ifu->mr.ipmr,sizeof(struct ip_mreq)) < 0)
-                logerr(errno,"IP_DROP_MEMBERSHIP failed");
+                logerr(errno,catgets(cat,11,2,"IP_DROP_MEMBERSHIP failed"));
         } else if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_LEAVE_GROUP,
                     &ifu->mr.ip6mr,sizeof(struct ipv6_mreq)) < 0) {
-                logerr(errno,"IPV6_LEAVE_GROUP failed");
+                logerr(errno,catgets(cat,11,3,"IPV6_LEAVE_GROUP failed"));
         }
     } else if (ifu->ignore) {
-        /* Broadcast Interface: OK to do this stuff with iomutex locked */
-        if (--ifu->ignore->refcnt == 0) {
-            if (ifu->ignore == ignore)
-                ignore=ifu->ignore->next;
-            else
-                for (igp=ignore;igp;igp=igp->next)
-                    if (igp == ifu->ignore)
-                        if (igp->next == ifu->ignore)
-                            igp->next = ifu->ignore->next;
-            free(ifu->ignore);
-        } else if (ifa->direction == OUT)
-            ifu->ignore->writers--;
+        free(ifu->ignore);
     }
 
     if (ifu->coalesce)
         free(ifu->coalesce);
 
     /* iomutex should be locked in the cleanup routine */
-    close(ifu->fd);
+    if (ifu->fd >= 0)
+        close(ifu->fd);
 }
 
-int is_ais(char *sptr,size_t len,size_t *nfrag, size_t *frag, unsigned int *seq)
+/*
+ * is_ais determines whether a sentence formatter is VDO or VDM
+ * Arguments: pointer to an nmea sentence and its length, pointers to
+ * storage for number of fragments, fragment number, sequence number and channel
+ * Returns: If formatter is VDM/VDO and message has appropriate structure
+ * values for num. fragments, fragment num, sequence ID and channel are stored
+ * in appropriate pointers and 1 is returned.  Otherwise returns 0
+ */
+int is_ais(char *sptr,size_t len,unsigned char  *nfrag, unsigned char  *frag,
+        unsigned char *seq, char *chan)
 {
-    int i;
-
     if (len < 13)
         return(0);
 
@@ -126,54 +120,86 @@ int is_ais(char *sptr,size_t len,size_t *nfrag, size_t *frag, unsigned int *seq)
     if ((*sptr++) != ',')
         return(0);
 
-    for (i=7,*nfrag=0;i <= len && *sptr >= '0' && *sptr <= '9';sptr++,i++)
-        *nfrag = *nfrag*10+*sptr-'0';
+    if (*sptr < '0' || *sptr  > '9') {
+        return(0);
+    }
 
-    if (*sptr++ != ',' || i > len)
+    *nfrag = *sptr++ - '0';
+
+    if (*sptr++ != ',')
         return(0);
 
-    for (*frag=0;i <= len && *sptr >= '0' && *sptr <= '9';sptr++,i++)
-        *frag = *frag*10+*sptr-'0';
+    if (*sptr < '0' || *sptr  > '9') {
+        return(0);
+    }
 
-    if (*sptr++ != ',' || i > len)
+    *frag = *sptr++ - '0';
+
+    if (*sptr++ != ',')
         return(0);
 
-    for (*seq=0;i <= len && *sptr >= '0' && *sptr <= '9';sptr++,i++)
-        *seq = *seq*10+*sptr-'0';
+    if (*sptr == ',') {
+        *seq = 0;
+        sptr++;
+    } else {
+        if (*sptr < '0' || *sptr  > '9') {
+            return(0);
+        }
+        *seq = *sptr++ - '0';
+        if (*sptr++ != ',') {
+            return(0);
+        }
+    }
 
-    if (*sptr != ',' || i > len)
+    *chan = *sptr++;
+    if (*sptr != ',')
         return(0);
 
     return(1);
 }
 
+/*
+ * coalesce joins together multi-part AIS sentences to send in a single UDP
+ * datagram
+ * Arguments: Interface pointer and pointer to msghdr pointing to a sentence
+ * Returns: 1 if the sentence pointed to is stored or sent by the routine,
+ * 0 otherwise.
+ */
 int coalesce(struct if_udp *ifu, struct msghdr * mh)
 {
-    size_t nfrags,frag;
-    unsigned int seqid;
     struct iovec *ioptr = mh->msg_iov;
     int data = mh->msg_iovlen-1;
     size_t len;
     int i;
     struct coalesce *cp = ifu->coalesce;
+    unsigned char seqid,frag,nfrags;
+    char chan;
 
     if (!(is_ais(ioptr[data].iov_base,ioptr[data].iov_len,
-            &nfrags,&frag,&seqid)))
+            &nfrags,&frag,&seqid,&chan)))
         return(0);
-
-    if (nfrags == 1 && cp->offset == 0)
-        return(0);
-
-    for (i=0;i<mh->msg_iovlen;i++)
-        len=ioptr[i].iov_len;
-
-    if ((cp->offset + len) > CBUFSIZ || ((cp->offset) && (cp->seqid != seqid) &&
-            frag < nfrags)) {
-        sendto(ifu->fd,cp->buf,cp->offset,0,
-               (struct sockaddr *)&ifu->addr,ifu->asize);
-        cp->offset=0;
+    if ((!cp->offset) && nfrags == 1) {
+        return (0);
     }
-
+    for (i=0,len=0;i<mh->msg_iovlen;i++)
+        len+=ioptr[i].iov_len;
+    if (cp->offset) {
+        if ((cp->offset + len) > CBUFSIZ || cp->seqid != seqid ||
+		++(cp->frag) != frag || cp->chan != chan) {
+            if (send(ifu->fd,cp->buf,cp->offset,0) < 0) {
+                return -1;
+            }
+            cp->offset = cp->frag = cp->seqid = 0;
+            if (frag != 1 || nfrags == 1) {
+                return(0);
+            }
+        }
+    }
+    if (!cp->offset) {
+        cp->seqid = seqid;
+        cp->chan = chan;
+        cp->frag = 1;
+    }
     if (data) {
         memcpy(cp->buf+cp->offset,mh->msg_iov->iov_base,mh->msg_iov->iov_len);
         cp->offset += mh->msg_iov->iov_len;
@@ -183,13 +209,14 @@ int coalesce(struct if_udp *ifu, struct msghdr * mh)
     cp->offset += mh->msg_iov[data].iov_len;
 
     if (frag == nfrags) {
-        sendto(ifu->fd,cp->buf,cp->offset,0,
-                (struct sockaddr *)&ifu->addr,ifu->asize);
-        cp->offset=0;
+        if (send(ifu->fd,cp->buf,cp->offset,0) < 0) {
+            return -1;
+        }
+        cp->offset = cp->frag = cp->seqid = 0;
     } else
         cp->seqid=seqid;
 
-    return (1);;
+    return (1);
 }
 
 
@@ -198,12 +225,13 @@ void write_udp(struct iface *ifa)
     struct if_udp *ifu;
     senblk_t *sptr;
     int data=0;
+    int c;
     struct msghdr msgh;
     struct iovec iov[2];
 
     ifu = (struct if_udp *) ifa->info;
-    msgh.msg_name=(void *)&ifu->addr;
-    msgh.msg_namelen=ifu->asize;
+    msgh.msg_name=NULL;
+    msgh.msg_namelen=0;
     msgh.msg_control=NULL;
     msgh.msg_controllen=msgh.msg_flags=0;
     msgh.msg_iov=iov;
@@ -211,7 +239,8 @@ void write_udp(struct iface *ifa)
 
     if (ifa->tagflags) {
         if ((iov[0].iov_base=malloc(TAGMAX)) == NULL) {
-                logerr(errno,"%s: Disabing tag output",ifa->name);
+                logerr(errno,catgets(cat,11,4,"%s: Disabing tag output"),
+                        ifa->name);
                 ifa->tagflags=0;
         } else {
             msgh.msg_iovlen=2;
@@ -229,7 +258,8 @@ void write_udp(struct iface *ifa)
 
         if (ifa->tagflags)
             if ((iov[0].iov_len = gettag(ifa,iov[0].iov_base,sptr)) == 0) {
-                logerr(errno,"%s: Disabing tag output",ifa->name);
+                logerr(errno,catgets(cat,11,4,"%s: Disabing tag output"),
+                        ifa->name);
                 ifa->tagflags=0;
                 msgh.msg_iovlen=1;
                 data=0;
@@ -240,7 +270,10 @@ void write_udp(struct iface *ifa)
         iov[data].iov_len=sptr->len;
 
         if (ifu->coalesce) {
-            if (coalesce(ifu,&msgh)) {
+            if ((c = coalesce(ifu,&msgh)) != 0) {
+                if (c < 0) {
+                    break;
+                }
                 senblk_free(sptr,ifa->q);
                 continue;
             }
@@ -250,7 +283,6 @@ void write_udp(struct iface *ifa)
             break;
         senblk_free(sptr,ifa->q);
     }
-
     if (ifa->tagflags)
         free(iov[0].iov_base);
 
@@ -276,14 +308,19 @@ ssize_t read_udp(iface_t *ifa, char *buf)
     mh.msg_controllen = 0;
     mh.msg_flags = 0;
 
+    memset((void *)&src,0,sizeof(src));
+
     do {
         nread = recvmsg(ifu->fd,&mh,0);
 
-        if (ifu->ignore && ifu->ignore->writers) {
+        if (ifu->ignore) {
         /* Broadcast Interface: IPv4 */
-            if (memcmp((void *)&src,(void *)&ifu->ignore->iaddr,(size_t) mh.msg_namelen)
-                    == 0) 
+            if (((struct sockaddr_in *)&src)->sin_addr.s_addr ==
+                    ifu->ignore->sin_addr.s_addr &&
+                    ((struct sockaddr_in *)&src)->sin_port ==
+                    ifu->ignore->sin_port) {
                 continue;
+            }
         }
         return (nread);
     } while(1);
@@ -337,18 +374,23 @@ struct iface *init_udp(struct iface *ifa)
     int on=1,off=0;
     int err;
     int port;
+    socklen_t slen;
     struct sockaddr_storage laddr;
+    struct sockaddr_in srcaddr;
     struct sockaddr *sa;
-    struct ignore_addr *igp;
     char debugbuf[INET6_ADDRSTRLEN];
     
     if ((ifu=malloc(sizeof(struct if_udp))) == NULL) {
-        logerr(errno,"Could not allocate memory");
+        logerr(errno,catgets(cat,11,5,"Could not allocate memory"));
         return(NULL);
     }
 
     memset(ifu,0,sizeof(struct if_udp));
+    ifu->fd=-1;
+    ifa->info = (void *) ifu;
+    ifa->cleanup=cleanup_udp;
     memset(&laddr,0,sizeof(struct sockaddr_storage));
+    memset(&srcaddr,0,sizeof(srcaddr));
     sa=(struct sockaddr *)&ifu->addr;
 
     ifname=address=service=NULL;
@@ -367,10 +409,12 @@ struct iface *init_udp(struct iface *ifa)
             else if (!strcasecmp(opt->val,"no"))
                 coalesce=0;
             else
-                logerr(0,"Unrecognized value for coalesce: %s",opt->val);
+                logerr(0,catgets(cat,11,6,
+                        "Unrecognized value for coalesce: %s"),opt->val);
         } else if (!strcasecmp(opt->var,"qsize")) {
             if (!(qsize=atoi(opt->val))) {
-                logerr(0,"Invalid queue size specified: %s",opt->val);
+                logerr(0,catgets(cat,11,7,"Invalid queue size specified: %s"),
+                        opt->val);
                 return(NULL);
             }
         } else if (!strcasecmp(opt->var,"type")) {
@@ -381,11 +425,11 @@ struct iface *init_udp(struct iface *ifa)
             else if (!strcasecmp(opt->val,"broadcast"))
                 ifu->type = UDP_BROADCAST;
             else {
-                logerr(0,"Invalid UDP mode \'%s\'",opt->val);
+                logerr(0,catgets(cat,11,8,"Invalid UDP mode \'%s\'"),opt->val);
                 return(NULL);
             }
         } else  {
-            logerr(0,"Unknown interface option %s",opt->var);
+            logerr(0,catgets(cat,11,9,"Unknown interface option %s"),opt->var);
             return(NULL);
         }
     }
@@ -393,7 +437,7 @@ struct iface *init_udp(struct iface *ifa)
     if (!service) {
         if ((svent = getservbyname("nmea-0183","udp")) != NULL) {
             service=svent->s_name;
-            port=svent->s_port;
+            port=ntohs(svent->s_port);
         } else {
             service=DEFPORTSTRING;
             port=DEFPORT;
@@ -401,7 +445,7 @@ struct iface *init_udp(struct iface *ifa)
     } else if (!address) {
         if ((port=strtol(service,&eptr,0)) <= 0 || port >= 65536 || *eptr != '\0') {
             if ((svent = getservbyname(service,"udp")) != NULL)
-                port=svent->s_port;
+                port=ntohs(svent->s_port);
             else
                 port=DEFPORT;
         }
@@ -420,7 +464,9 @@ struct iface *init_udp(struct iface *ifa)
         hints.ai_protocol=IPPROTO_UDP;
 
         if ((err=getaddrinfo(address,service,&hints,&abase))) {
-            logerr(0,"Lookup failed for address %s/service %s: %s",address,service,gai_strerror(err));
+            logerr(0,catgets(cat,11,10,
+                    "Lookup failed for address %s/service %s: %s"),address,
+                    service,gai_strerror(err));
             return(NULL);
         }
         for (aptr=abase;aptr;aptr=aptr->ai_next) {
@@ -430,7 +476,8 @@ struct iface *init_udp(struct iface *ifa)
         }
 
         if (!aptr) {
-            logerr(0,"No Suitable address found for %s/%s",address,service);
+            logerr(0,catgets(cat,11,11,"No Suitable address found for %s/%s"),
+                    address,service);
             freeaddrinfo(abase);
             return(NULL);
         }
@@ -446,7 +493,8 @@ struct iface *init_udp(struct iface *ifa)
             switch (is_multicast(sa)) {
             case 0:
                 if (ifu->type == UDP_MULTICAST) {
-                    logerr(0,"%s is not a multicast address",address);
+                    logerr(0,catgets(cat,11,12,"%s is not a multicast address"),
+                            address);
                     return(NULL);
                 } else
                     break;
@@ -459,10 +507,12 @@ struct iface *init_udp(struct iface *ifa)
                     ifu->type = UDP_MULTICAST;
                 if (ifu->addr.ss_family == AF_INET) {
                     memcpy(&ifu->mr.ipmr.imr_multiaddr,
-                    &((struct sockaddr_in *)sa)->sin_addr,ifu->asize);
+                    &((struct sockaddr_in *)sa)->sin_addr,
+                    sizeof(struct in_addr));
                 } else {
                     memcpy(&ifu->mr.ip6mr.ipv6mr_multiaddr,
-                    &((struct sockaddr_in6 *)sa)->sin6_addr,ifu->asize);
+                    &((struct sockaddr_in6 *)sa)->sin6_addr,
+                    sizeof(struct in6_addr));
                 }
 
                 break;
@@ -491,7 +541,9 @@ struct iface *init_udp(struct iface *ifa)
                         break;
                 if (ifp) {
                     if (ifname && strcmp(ifname,ifp->ifa_name)) {
-                        logerr(0,"Broadcast address %s matches %s but %s specified",address,ifp->ifa_name,ifname);
+                        logerr(0,catgets(cat,11,14,
+                                "Broadcast address %s matches %s but %s specified"),
+                                address,ifp->ifa_name,ifname);
                         freeifaddrs(ifap);
                         return(NULL);
                     }
@@ -509,24 +561,26 @@ struct iface *init_udp(struct iface *ifa)
     } else {
         /* No address specified */
         if (ifu->type == UDP_MULTICAST) {
-            logerr(0,"Must specify an address for multicast interfaces");
+            logerr(0,catgets(cat,11,15,
+                    "Must specify an address for multicast interfaces"));
             return(NULL);
         } else if (ifa->direction != IN && (ifname) && ifu->type != UDP_UNICAST)
             ifu->type = UDP_BROADCAST;
         else if (ifa->direction == IN) {
             if (!(ifu->type == UDP_UNSPEC || (ifname))) {
-                logerr(0,"No address or interface name specified");
+                logerr(0,catgets(cat,11,16,
+                        "No address or interface name specified"));
                 return(NULL);
             }
         } else {
-            logerr(0,"No address specified");
+            logerr(0,catgets(cat,11,17,"No address specified"));
             return(NULL);
         }
     }
 
     if (ifname) {
         if ((!ifap) && (getifaddrs(&ifap) < 0)) {
-                logerr(errno,"Error getting interface info");
+                logerr(errno,catgets(cat,11,18,"Error getting interface info"));
                 return(NULL);
         }
         for (ifp=ifap;ifp;ifp=ifp->ifa_next) {
@@ -547,42 +601,44 @@ struct iface *init_udp(struct iface *ifa)
 
         if (!ifp) {
             if (iffound)
-                logerr(0,"Interface %s has no suitable address",ifname);
+                logerr(0,catgets(cat,11,19,
+                        "Interface %s has no suitable address"),ifname);
             else if (ifname)
-                logerr(0,"No interface %s found",ifname);
+                logerr(0,catgets(cat,11,20,"No interface %s found"),ifname);
             freeifaddrs(ifap);
             return(NULL);
         }
 
         if (ifu->type == UDP_MULTICAST) {
             if (!(ifp->ifa_flags & IFF_MULTICAST)) {
-                logerr(0,"Interface %s is not multicast capable",ifname);
+                logerr(0,catgets(cat,11,21,
+                        "Interface %s is not multicast capable"),ifname);
                 freeifaddrs(ifap);
                 return(NULL);
             }
 
             if ((ifindex=if_nametoindex(ifname)) == 0) {
-                logerr(0,"Can't determine interface index for %s",ifname);
+                logerr(0,catgets(cat,11,22,
+                        "Can't determine interface index for %s"),ifname);
                 freeifaddrs(ifap);
                 return(NULL);
             }
-            if (ifa->direction != OUT) {
-                if (ifu->addr.ss_family == AF_INET) {
-                    memcpy(&ifu->mr.ipmr.imr_interface,
-                            &((struct sockaddr_in *)ifp->ifa_addr)->sin_addr,
-                            sizeof(struct in_addr));
-                } else {
-                    ifu->mr.ip6mr.ipv6mr_interface=ifindex;
-                    if (linklocal)
-                        ((struct sockaddr_in6 *)&ifu->addr)->sin6_scope_id=ifindex;
-                }
+            if (ifu->addr.ss_family == AF_INET) {
+                memcpy(&ifu->mr.ipmr.imr_interface,
+                        &((struct sockaddr_in *)ifp->ifa_addr)->sin_addr,
+                        sizeof(struct in_addr));
+            } else {
+                ifu->mr.ip6mr.ipv6mr_interface=ifindex;
+                if (linklocal)
+                    ((struct sockaddr_in6 *)&ifu->addr)->sin6_scope_id=ifindex;
             }
         } else if (ifu->type == UDP_BROADCAST) {
             if (!(ifp->ifa_flags & IFF_BROADCAST)) {
                 if (ifp->ifa_dstaddr)
                     ifu->type = UDP_UNICAST;
                 else if (!address) {
-                    logerr(0,"Interface %s is not broadcast capable",ifname);
+                    logerr(0,catgets(cat,11,23,
+                            "Interface %s is not broadcast capable"),ifname);
                     freeifaddrs(ifap);
                     return(NULL);
                 }
@@ -598,7 +654,8 @@ struct iface *init_udp(struct iface *ifa)
 
             if (ifa->direction != IN) {
                 if (!(ifp->ifa_dstaddr)) {
-                    logerr(0,"No output address specified for interface %s",
+                    logerr(0,catgets(cat,11,24,
+                            "No output address specified for interface %s"),
                             ifname);
                     freeifaddrs(ifap);
                     return(NULL);
@@ -608,14 +665,17 @@ struct iface *init_udp(struct iface *ifa)
                             UDP_BROADCAST:UDP_UNICAST;
                 else if (ifu->type == UDP_BROADCAST) {
                     if (!(ifp->ifa_flags & IFF_BROADCAST)) {
-                        logerr(0,"Interface %s is not broadcast capable",
+                        logerr(0,catgets(cat,11,23,
+                                "Interface %s is not broadcast capable"),
                                 ifname);
                         freeifaddrs(ifap);
                         return(NULL);
                     }
                 } else {
                     if (ifp->ifa_flags & IFF_BROADCAST) {
-                        logerr(0,"Interface %s is not point to point and no address specified",ifname);
+                        logerr(0,catgets(cat,11,25,
+                                "Interface %s is not point to point and no address specified"),
+                                ifname);
                         freeifaddrs(ifap);
                         return(NULL);
                     }
@@ -647,15 +707,18 @@ struct iface *init_udp(struct iface *ifa)
         ifap=NULL;
 
     } else {
-        if (ifap)
+        if (ifap) {
             freeifaddrs(ifap);
+            ifap=NULL;
+        }
         if (ifu->type == UDP_MULTICAST) {
             if (ifu->addr.ss_family == AF_INET) {
                 ifu->mr.ipmr.imr_interface.s_addr=INADDR_ANY;
             } else if (ifu->addr.ss_family == AF_INET6) {
                 if (linklocal) {
                     if (((struct sockaddr_in6 *)&ifu->addr)->sin6_scope_id == 0) {
-                        logerr(0,"Must specify a device with link local multicast addresses");
+                        logerr(0,catgets(cat,11,26,
+                                "Must specify a device with link local multicast addresses"));
                         return(NULL);
                     }
                     ifu->mr.ip6mr.ipv6mr_interface = ((struct sockaddr_in6 *)
@@ -668,86 +731,84 @@ struct iface *init_udp(struct iface *ifa)
     }
 
     if (ifu->addr.ss_family == AF_UNSPEC) {
-        logerr(0,"No address specified");
+        logerr(0,catgets(cat,11,17,"No address specified"));
         return(NULL);
     }
 
     if ((ifu->fd=socket(ifu->addr.ss_family,SOCK_DGRAM,IPPROTO_UDP)) < 0) {
-        logerr(errno,"Could not create UDP socket");
+        logerr(errno,catgets(cat,11,27,"Could not create UDP socket"));
         if (ifap)
             freeifaddrs(ifap);
         return(NULL);
      }
 
-    if (ifu->type == UDP_MULTICAST) {
-        if (ifname && ifa->direction != IN) {
-            if (ifu->addr.ss_family==AF_INET) {
-                if (setsockopt(ifu->fd,IPPROTO_IP,IP_MULTICAST_IF,
-                        &ifu->mr.ipmr.imr_interface,sizeof(ifu->mr.ipmr.imr_interface)) < 0) {
-                    logerr(errno,"Failed to set multicast interface");
-                    return(NULL);
-                }
-            } else if (ifu->addr.ss_family==AF_INET6) {
-                if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_MULTICAST_IF,
-                        &ifindex,sizeof(int)) < 0) {
-                    logerr(errno,"Failed to set multicast interface");
-                    return(NULL);
-                }
-            }
-        }
-    } else if (ifu->type == UDP_BROADCAST) {
-        for (igp=ignore;igp;igp=igp->next)
-            if (igp->iaddr.sin_port == ((struct sockaddr_in *)sa)->sin_port &&
-                    igp->iaddr.sin_addr.s_addr ==
-                    ((struct sockaddr_in *)sa)->sin_addr.s_addr)
-                break;
-
-        if (igp == NULL) {
-            if ((igp=(struct ignore_addr *)malloc(sizeof(struct ignore_addr)))
-                    < 0) {
-                logerr(errno,"Could not allocate memory");
+    /* Must precede connect(), which fixes the route */
+    if (ifu->type == UDP_MULTICAST && ifname && ifa->direction != IN) {
+        if (ifu->addr.ss_family==AF_INET) {
+            if (setsockopt(ifu->fd,IPPROTO_IP,IP_MULTICAST_IF,
+                    &ifu->mr.ipmr.imr_interface,sizeof(ifu->mr.ipmr.imr_interface)) < 0) {
+                logerr(errno,catgets(cat,11,28,
+                        "Failed to set multicast interface"));
                 return(NULL);
             }
-            igp->iaddr.sin_port = ((struct sockaddr_in *)sa)->sin_port;
-            igp->iaddr.sin_addr.s_addr =
-                    ((struct sockaddr_in *)sa)->sin_addr.s_addr;
-            igp->refcnt=igp->writers=0;
-            igp->next=(ignore)?ignore->next:NULL;
-
-            ignore=igp;
+        } else if (ifu->addr.ss_family==AF_INET6) {
+            if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_MULTICAST_IF,
+                    &ifindex,sizeof(int)) < 0) {
+                logerr(errno,catgets(cat,11,28,
+                        "Failed to set multicast interface"));
+                return(NULL);
+            }
         }
-
-        if ((igp->refcnt+=(ifa->direction == BOTH)?2:1)<0) {
-            logerr(0,"Max broadcast interfaces exceeded");
-            return(NULL);
-        }
-
-        if (ifa->direction != IN)
-            igp->writers++;
-
-        ifu->ignore=igp;
     }
 
     if (ifa->direction != IN) {
         if (ifu->type == UDP_BROADCAST) {
             if (setsockopt(ifu->fd,SOL_SOCKET,SO_BROADCAST,&on,sizeof(on)) < 0){
-                logerr(errno,"Setsockopt failed");
+                logerr(errno,catgets(cat,11,30,"Setsockopt failed"));
                 return(NULL);
             }
         }
 
+        if (connect(ifu->fd,(struct sockaddr *) &ifu->addr,ifu->asize) < 0) {
+            logerr(errno,catgets(cat,11,45,"Failed to connect"));
+            return(NULL);
+        }
+
         /* write queue initialization */
         if (init_q(ifa, qsize) < 0) {
-            logerr(errno,"Could not create queue");
+            logerr(errno,catgets(cat,11,31,"Could not create queue"));
             return(NULL);
         }
         if (coalesce) {
             if ((ifu->coalesce=
                     (struct coalesce *)malloc(sizeof(struct coalesce))) == NULL) {
-                logerr(errno,"Could not allocate memory");
+                logerr(errno,catgets(cat,11,5,"Could not allocate memory"));
                 return(NULL);
             }
-            ifu->coalesce->offset=ifu->coalesce->seqid=0;
+            ifu->coalesce->offset=ifu->coalesce->frag=0;
+        }
+    }
+
+    if (ifu->type == UDP_BROADCAST) {
+        if (setsockopt(ifu->fd,SOL_SOCKET,SO_BROADCAST,&on,sizeof(on)) < 0){
+            logerr(errno,catgets(cat,11,30,"Setsockopt failed"));
+            return(NULL);
+        }
+        if (ifa->direction == BOTH) {
+            slen = sizeof(struct sockaddr_in);
+            if (getsockname(ifu->fd,(struct sockaddr *) &srcaddr, &slen) < 0) {
+                logerr(errno,catgets(cat,11,44,
+                        "Failed to get socket source address"));
+            }
+            if ((ifu->ignore=(struct sockaddr_in *)
+                    malloc(sizeof(struct sockaddr_in))) == NULL) {
+                logerr(errno,catgets(cat,11,5,"Could not allocate memory"));
+                return(NULL);
+            }
+            memset(ifu->ignore,0,sizeof(struct sockaddr_in));
+            ifu->ignore->sin_family = AF_INET;
+            ifu->ignore->sin_port = srcaddr.sin_port;
+            ifu->ignore->sin_addr.s_addr = srcaddr.sin_addr.s_addr;
         }
     }
 
@@ -761,31 +822,31 @@ struct iface *init_udp(struct iface *ifa)
         the length parameter tends to be ignored so if it's null terminated
         and starts at the address pointed to we're fine */
         if (setsockopt(ifu->fd,SOL_SOCKET,SO_BINDTODEVICE,ifname,
-                strlen(ifname)) == 0) {
-            DEBUG2(3,"%s: BINDTODEVICE failed on device %s",
+                strlen(ifname)) < 0) {
+            DEBUG2(3,catgets(cat,11,32,"%s: BINDTODEVICE failed on device %s"),
                    ifa->name,ifname);
         } else {
-            DEBUG(3,"%s: BINDTODEVICE succeeded on device %s",
-                    ifa->name,ifname);
+            DEBUG(3,catgets(cat,11,33,
+                    "%s: BINDTODEVICE succeeded on device %s"),ifa->name,
+                    ifname);
         }
     }
 #endif
 
     if (ifa->direction != IN) {
-        DEBUG(3,"%s: output address %s, port %d",ifa->name
-            ,inet_ntop(ifu->addr.ss_family,((ifu->addr.ss_family == AF_INET)?
-            (void*)&((struct sockaddr_in *)&ifu->addr)->sin_addr:
-            (void*)&((struct sockaddr_in6*)&ifu->addr)->sin6_addr),debugbuf,
-            INET6_ADDRSTRLEN),ntohs((ifu->addr.ss_family == AF_INET)?
-            ((struct sockaddr_in*)&ifu->addr)->sin_port:
-            ((struct sockaddr_in6*)&ifu->addr)->sin6_port));
+        DEBUG(3,catgets(cat,11,34,"%s: output address %s, port %d"),
+                ifa->name,inet_ntop(ifu->addr.ss_family,
+                ((ifu->addr.ss_family == AF_INET)?
+                (void*)&((struct sockaddr_in *)&ifu->addr)->sin_addr:
+                (void*)&((struct sockaddr_in6*)&ifu->addr)->sin6_addr),debugbuf,
+                INET6_ADDRSTRLEN),ntohs((ifu->addr.ss_family == AF_INET)?
+                ((struct sockaddr_in*)&ifu->addr)->sin_port:
+                ((struct sockaddr_in6*)&ifu->addr)->sin6_port));
     }
 
     ifa->write=write_udp;
     ifa->read=do_read;
     ifa->readbuf=read_udp;
-    ifa->cleanup=cleanup_udp;
-    ifa->info = (void *) ifu;
     if (ifa->direction == BOTH) {
         if (ifu->type == UDP_MULTICAST) {
             if (setsockopt(ifu->fd,
@@ -793,13 +854,14 @@ struct iface *init_udp(struct iface *ifa)
                     (ifu->addr.ss_family == AF_INET)?
                     IP_MULTICAST_LOOP:IPV6_MULTICAST_LOOP,&off,
                     sizeof(off)) < 0) {
-                logerr(errno,"Failed to disable multicast loopback\nDon't use bi-directional interfaces with loopback interface");
+                logerr(errno,catgets(cat,11,35,
+                        "Failed to disable multicast loopback\nDon't use bi-directional interfaces with loopback interface"));
                 return(NULL);
             }
         }
 
         if ((ifa->next=ifdup(ifa)) == NULL) {
-            logerr(0,"Interface duplication failed");
+            logerr(0,catgets(cat,11,36,"Interface duplication failed"));
             return(NULL);
         }
 
@@ -822,11 +884,13 @@ struct iface *init_udp(struct iface *ifa)
         /* Linux */
         if (ifname) {
             if (setsockopt(ifu->fd,SOL_SOCKET,SO_BINDTODEVICE,ifname,
-                    strlen(ifname)) == 0) {
-                DEBUG2(3,"%s: BINDTODEVICE failed (read) to device %s",
+                    strlen(ifname)) < 0) {
+                DEBUG2(3,catgets(cat,11,37,
+                        "%s: BINDTODEVICE failed (read) to device %s"),
                         ifa->name,ifname);
             } else {
-                DEBUG(3,"%s: BINDTODEVICE succeeded (read) to device %s",
+                DEBUG(3,catgets(cat,11,38,
+                    "%s: BINDTODEVICE succeeded (read) to device %s"),
                     ifa->name,ifname);
             }
         }
@@ -836,14 +900,14 @@ struct iface *init_udp(struct iface *ifa)
 
     if (ifa->direction == IN || (ifa->pair != NULL)) {
         if (setsockopt(ifu->fd,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on)) < 0) {
-            logerr(errno,"Failed to set SO_REUSEADDR");
+            logerr(errno,catgets(cat,11,39,"Failed to set SO_REUSEADDR"));
             return(NULL);
         }
 
 #ifdef SO_REUSEPORT
         if (ifu->type != UDP_UNICAST)
             if (setsockopt(ifu->fd,SOL_SOCKET,SO_REUSEPORT,&on,sizeof(on)) < 0){
-                logerr(errno,"Failed to set SO_REUSEPORT");
+                logerr(errno,catgets(cat,11,40,"Failed to set SO_REUSEPORT"));
                 return(NULL);
             }
 #endif
@@ -851,30 +915,35 @@ struct iface *init_udp(struct iface *ifa)
             if (ifu->addr.ss_family==AF_INET) {
                 if (setsockopt(ifu->fd,IPPROTO_IP,IP_ADD_MEMBERSHIP,
                     &ifu->mr.ipmr, sizeof(struct ip_mreq)) < 0) {
-                    logerr(errno,"Failed to join multicast group %s",address);
+                    logerr(errno,catgets(cat,11,41,
+                            "Failed to join multicast group %s"),address);
                     return(NULL);
                 }
             } else {
                 if (setsockopt(ifu->fd,IPPROTO_IPV6,IPV6_JOIN_GROUP,
                         &ifu->mr.ip6mr,sizeof(struct ipv6_mreq)) < 0) {
-                    logerr(errno,"Failed to join multicast group %s",address);
+                    logerr(errno,catgets(cat,11,41,
+                            "Failed to join multicast group %s"),address);
                     return(NULL);
                 }
             }
         }
         if (bind(ifu->fd,sa,ifu->asize) < 0) {
-            logerr(errno,"bind failed for udp interface %s",ifa->name);
+            logerr(errno,catgets(cat,11,42,"bind failed for udp interface %s"),
+                    ifa->name);
             return(NULL);
         }
-        DEBUG(3,"udp interface %s listening on %s, port %d",ifa->name,
-            inet_ntop(sa->sa_family,((sa->sa_family == AF_INET)?
-            (void*)&((struct sockaddr_in*)sa)->sin_addr:
-            (void*)&((struct sockaddr_in6*)sa)->sin6_addr),debugbuf,
-            INET6_ADDRSTRLEN),
-            ntohs((sa->sa_family==AF_INET)?((struct sockaddr_in*)sa)->sin_port:
-            ((struct sockaddr_in6*)sa)->sin6_port));
+        DEBUG(3,catgets(cat,11,43,"udp interface %s listening on %s, port %d"),
+                ifa->name,inet_ntop(sa->sa_family,((sa->sa_family == AF_INET)?
+                (void*)&((struct sockaddr_in*)sa)->sin_addr:
+                (void*)&((struct sockaddr_in6*)sa)->sin6_addr),debugbuf,
+                INET6_ADDRSTRLEN),
+                ntohs((sa->sa_family==AF_INET)?
+                ((struct sockaddr_in*)sa)->sin_port:
+                ((struct sockaddr_in6*)sa)->sin6_port));
     }
 
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }

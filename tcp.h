@@ -9,13 +9,6 @@
 #define DEFKEEPIDLE 30
 #define DEFKEEPINTVL 10
 #define DEFKEEPCNT 3
-#define MAXPREAMBLE 1024
-
-struct tcp_preamble {
-    unsigned char * string;
-    size_t len;
-};
-
 struct if_tcp {
     int fd;
     size_t qsize;
@@ -26,10 +19,7 @@ struct if_tcp_shared {
     char *host;
     char *port;
     time_t retry;
-    socklen_t sa_len;
-    struct sockaddr_storage sa;
     int donewith;
-    int protocol;
     int keepalive;
     unsigned keepidle;
     unsigned keepintvl;
@@ -41,7 +31,7 @@ struct if_tcp_shared {
     pthread_mutex_t t_mutex;
     pthread_cond_t fv;
     struct timeval tv;
-    struct tcp_preamble *preamble;
+    struct preamble *preamble;
 };
 
 void cleanup_tcp(iface_t *ifa);

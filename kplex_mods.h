@@ -11,8 +11,6 @@ struct iftypedef iftypes[] = {
     { TCP, "tcp", init_tcp, ifdup_tcp },
     { UDP, "udp", init_udp, ifdup_udp },
     { GOFREE, "gofree", init_gofree, ifdup_gofree },
-    { BCAST, "broadcast", init_bcast, ifdup_bcast },
-    { MCAST, "multicast", init_mcast, ifdup_mcast },
     { ST, "seatalk", NULL, NULL },
     { END, NULL, NULL, NULL },
 };

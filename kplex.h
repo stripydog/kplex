@@ -1,6 +1,6 @@
 /* kplex.h
  * This file is part of kplex
- * Copyright Keith Young 2012-2017
+ * Copyright Keith Young 2012-2020
  * For copying information see the file COPYING distributed with this software
  */
 #ifndef KPLEX_H
@@ -15,11 +15,10 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include <nl_types.h>
 
 #ifdef __APPLE__
 #include <AvailabilityMacros.h>
-#define KPLEXHOMECONFOSX "Library/Preferences/kplex.conf"
-#define KPLEXOLDHOMECONFOSX "Library/Preferences/kplex.ini"
 #endif
 
 #define KPLEXHOMECONF ".kplex.conf"
@@ -33,6 +32,7 @@
 #define DEFSRCNAME "kplex"
 
 #define DEFQSIZE 16
+#define DEFDROPINTERVAL 60
 
 #define SENMAX 80
 /* This should be +2. Will be reduced in a future release */
@@ -45,6 +45,7 @@
 #define MAXINTERFACES 65535
 
 #define BUFSIZE 1024
+#define MAXPREAMBLE 1024
 
 /* Iinterface flags */
 #define F_PERSIST 1
@@ -63,7 +64,11 @@
 #define TAG_SRC 4
 #define TAG_ISRC 8
 
+/* i8n catalogue */
+extern nl_catd cat;
+
 extern int debuglevel;
+extern time_t dropinterval;
 #define DEBUG(level,...) if (debuglevel >= level) logdebug(0, __VA_ARGS__)
 #define DEBUG2(level,...) if (debuglevel >= level) logdebug(errno, __VA_ARGS__)
 
@@ -85,8 +90,6 @@ enum itype {
     TCP,
     UDP,
     GOFREE,
-    BCAST,
-    MCAST,
     ST,
     END
 };
@@ -116,6 +119,19 @@ enum udptype {
     UDP_MULTICAST
 };
 
+enum evttype {
+    EVT_HB
+};
+
+enum cksm {
+    CKSM_NO = 0,
+    CKSM_UNDEF,
+    CKSM_STRICT,
+    CKSM_LOOSE,
+    CKSM_ADD,
+    CKSM_ADDONLY
+};
+
 struct senblk {
     size_t len;
     unsigned long src;
@@ -131,7 +147,9 @@ struct ioqueue {
     pthread_mutex_t    q_mutex;
     pthread_cond_t    freshmeat;
     int active;
-    int drops;
+    unsigned long drops;
+    unsigned long reported;
+    time_t lastreport;
     senblk_t *free;
     senblk_t *qhead;
     senblk_t *qtail;
@@ -149,6 +167,27 @@ struct iolists {
     struct iface *inputs;
     struct iface *dead;
     struct iface *engine;
+    struct evtmgr  *eventmgr;
+};
+
+struct evtmgr;
+
+typedef struct evt {
+    enum evttype type;
+    void *info;
+    int (*handle)(void *);
+    time_t period;
+    struct timespec when;
+    struct evt *next;
+    struct evtmgr *mgr;
+} evt_t;
+
+struct evtmgr {
+    pthread_t tid;
+    pthread_mutex_t evt_mutex;
+    pthread_cond_t evt_cond;
+    int active;
+    evt_t *events;
 };
 
 struct kopts {
@@ -201,6 +240,7 @@ struct iface {
     pthread_t tid;
     unsigned long id;
     char *name;
+    time_t heartbeat;
     struct iface *pair;
     enum iotype direction;
     enum itype type;
@@ -235,6 +275,11 @@ struct iftypedef {
 #define K_NOSTDOUT 0x4
 #define K_NOSTDERR 0x8
 
+struct preamble {
+    unsigned char *string;
+    size_t len;
+};
+
 struct if_engine {
     unsigned flags;
     int logto;
@@ -248,8 +293,6 @@ iface_t *init_pty(iface_t *);
 iface_t *init_udp(iface_t *);
 iface_t *init_tcp(iface_t *);
 iface_t *init_gofree(iface_t *);
-iface_t *init_bcast(iface_t *);
-iface_t *init_mcast(iface_t *);
 iface_t *init_seatalk(iface_t *);
 
 void *ifdup_serial(void *);
@@ -257,8 +300,6 @@ void *ifdup_file(void *);
 void *ifdup_udp(void *);
 void *ifdup_tcp(void *);
 void *ifdup_gofree(void *);
-void *ifdup_bcast(void *);
-void *ifdup_mcast(void *);
 void *ifdup_seatalk(void *);
 
 int init_q(iface_t *, size_t);
@@ -274,6 +315,8 @@ int link_to_initialized(iface_t *);
 void start_interface(void *);
 iface_t *ifdup(iface_t *);
 void iface_thread_exit(int);
+void unlock_mutex(void *);
+void restore_cancel(int);
 int next_config(FILE *,unsigned int *,char **,char **);
 
 int calcsum(const char *, size_t);
@@ -281,6 +324,9 @@ iface_t *parse_file(char *);
 iface_t *parse_arg(char *);
 iface_t *get_default_global(void);
 void free_options(struct kopts *);
+struct preamble *parse_preamble(const char *);
+int do_preamble(int, struct preamble *);
+void free_preamble(struct preamble *);
 void free_filter(sfilter_t *);
 void logerr(int,char *,...);
 void logterm(int,char *,...);
@@ -289,9 +335,14 @@ void logdebug(int, char *,...);
 void logwarn(char *,...);
 void loginfo(char *,...);
 void initlog(int);
+int add_event(enum evttype,void *,time_t);
+void stop_heartbeat(iface_t *);
+struct evtmgr *init_evtmgr();
+void proc_events(void *);
 sfilter_t *addfilter(sfilter_t *);
+sfilter_t *copyfilter(sfilter_t *);
 int senfilter(senblk_t *,sfilter_t *);
-int checkcksum(senblk_t *);
+int checkcksum(senblk_t *, enum cksm);
 unsigned long namelookup(char *);
 char *idlookup(unsigned long);
 int insertname(char *, unsigned long);
@@ -299,6 +350,7 @@ void freenames(void);
 int cmdlineopt(struct kopts **, char *);
 void do_read(iface_t *);
 size_t gettag(iface_t *, char *, senblk_t *);
+int add_checksum(senblk_t *);
 
 extern struct iftypedef iftypes[];
 

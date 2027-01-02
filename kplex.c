@@ -1,7 +1,7 @@
 /* kplex: An anything to anything boat data multiplexer for Linux
  * Currently this program only supports nmea-0183 data.
  * For currently supported interfaces see kplex_mods.h
- * Copyright Keith Young 2012-2017
+ * Copyright Keith Young 2012-2020
  * For copying information, see the file COPYING distributed with this file
  */
 
@@ -23,25 +23,39 @@
 #include <sys/wait.h>
 #include <inttypes.h>
 #include <fcntl.h>
+#include <locale.h>
 
 /* Macro to identify kplex Proprietary sentences */
-#define isprop(sptr) (sptr->len >= 7 && sptr->data[1] == 'P' && sptr->data[2] == 'K' && sptr->data[3] == 'P' && sptr->data[4] == 'X')
+#define isprop(sptr) ((sptr) && sptr->len >= 7 && sptr->data[1] == 'P' && sptr->data[2] == 'K' && sptr->data[3] == 'P' && sptr->data[4] == 'X')
+
+/* Message catalogue location passed from Makefile */
+#ifndef SHAREDIR
+#define SHAREDIR "/usr/local/share/kplex"
+#endif
 
 /* Globals. Sadly. Used in signal handlers so few other simple options */
 pthread_key_t ifkey;    /* Key for Thread local pointer to interface struct */
 pthread_t reaper;       /* tid of thread responsible for reaping */
 int timetodie=0;        /* Set on receipt of SIGTERM or SIGINT */
 time_t graceperiod=3;   /* Grace period for unsent data before shutdown (secs)*/
-int debuglevel=0;                    /* debug off by default */
+static int sigpipe[2];
+int debuglevel=0;       /* debug off by default */
+time_t dropinterval=DEFDROPINTERVAL;
+nl_catd cat;            /* i8n catalogue */
 
-/* Signal handler for SIGUSR1 used by interface threads.  Note that this is
- * highly dubious: pthread_exit() is not async safe.  No associated problems
- * reported so far and if they do occur they should occur on exit, but this
- * will be changed in the next release
- */
-void terminate(int sig)
+/* Restore cancelability.  macOS can miss a cancel requested while it was
+ * disabled, so act on any pending request now */
+void restore_cancel(int state)
 {
-    pthread_exit((void *)&sig);
+    pthread_setcancelstate(state,NULL);
+    if (state == PTHREAD_CANCEL_ENABLE)
+        pthread_testcancel();
+}
+
+/* Cleanup handler: unlock a mutex held when a thread is cancelled */
+void unlock_mutex(void *mutex)
+{
+    pthread_mutex_unlock((pthread_mutex_t *) mutex);
 }
 
 /* Sleep function not relying on SIGALRM for thread safety
@@ -62,21 +76,75 @@ int mysleep(time_t sleepytime)
 
 /*
  * Check an NMEA 0183 checksum
- * Args: pointer to struct senblk
- * Returns: 0 if checksum matches checksum field, -1 otherwise
- *
+ * Args: pointer to struct senblk, checking/addition required
+ * Returns: 0 if check/addition "successful", -1 otherwise
  */
-int checkcksum (senblk_t *sptr)
+int checkcksum (senblk_t *sptr, enum cksm how)
 {
     int cksm=0;
     int rcvdcksum=0,i,end;
     char *ptr;
 
-    for(i=0,end=sptr->len-6,ptr=sptr->data+1; i < end; ptr++,i++)
-            cksm ^= *ptr;
+    /* Shouldn't be necessary but for safety... */
+    switch (how) {
+        case CKSM_STRICT:
+        case CKSM_LOOSE:
+        case CKSM_ADD:
+        case CKSM_ADDONLY:
+            break;
+        default:
+            return(0);
+            break;
+    }
 
-    if (*ptr != '*')
-        return -1;
+    for(i=0,end=sptr->len-6,ptr=sptr->data+1; i < end;i++)
+            cksm ^= *ptr++;
+
+    if (*ptr != '*') {
+    /* There's no checksum or it's incomplete */
+        if (how == CKSM_STRICT) {
+            return(-1);
+        }
+
+        for(end=sptr->len-3;i < end;i++) {
+            cksm ^= *ptr++;
+            if (*ptr == '*') {
+            /* There's an incomplete checksum */
+                if (how == CKSM_ADDONLY) {
+                /* for "addonly" we don't add but don't reject */
+                    return 0;
+                }
+                /* CKSM_LOOSE or CKSM_ADD reject bad checksums */
+                return(-1);
+            }
+        }
+
+        /* No checksum */
+        if (how == CKSM_LOOSE) {
+            return(0);
+        }
+
+        /* We can't add if the sentence is already too long */
+        if (sptr->len > SENMAX - 1) {
+            return(-1);
+        }
+
+        /* Add the checksum */
+        *ptr++ = '*';
+        *ptr++ = ((i = cksm / 16) > 9)?i + 55:i + 48;
+        *ptr++ = ((i = cksm % 16) > 9)?i + 55:i + 48;
+        *ptr++ = '\r';
+        *ptr++ = '\n';
+
+        sptr->len += 3;
+
+        return(0);
+    }
+
+    /* ADDONLY doesn't care if a checksum is wrong */
+    if (how == CKSM_ADDONLY) {
+        return(0);
+    }
 
     for (i=0,++ptr;i<2;i++,ptr++) {
         if (*ptr>47 && *ptr<58)
@@ -116,7 +184,7 @@ int senfilter(senblk_t *sptr, sfilter_t *filter)
     /* inputs should have ensured all sentences ended with \r\n so if we check
      * for \r here, we only have to check for \r in the for loops, not \n too */
     if (*sptr->data == '\r')
-        return(1);
+        return(-1);
 
     for (fptr=filter->rules;fptr;fptr=fptr->next) {
         if ((fptr->src.id) && (fptr->src.id != (sptr->src&mask)))
@@ -190,6 +258,8 @@ void free_filter(sfilter_t *fptr)
             trptr=rptr->next;
             if (fptr->type == FAILOVER)
                 free_srclist(rptr->info.source);
+            else if (rptr->type == LIMIT)
+                free(rptr->info.limit);
             free(rptr);
         }
 
@@ -305,7 +375,8 @@ int addfailover(sfilter_t **head,char *spec)
             done++;
 
         if ((src->src.name = strdup(nptr)) == NULL) {
-            logerr(errno,"Failed to allocate memory for string duplication");
+            logerr(errno,catgets(cat,2,32,
+                    "Failed to allocate memory for string duplication"));
             free(newrule);
             return(-1);
         }
@@ -345,12 +416,7 @@ int addfailover(sfilter_t **head,char *spec)
  */
 void iface_thread_exit(int ret)
 {
-    sigset_t set;
-
-    sigemptyset(&set);
-    sigaddset(&set,SIGUSR1);
-    pthread_sigmask(SIG_BLOCK,&set,NULL);
-
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
     pthread_exit((void *)&ret);
 }
 
@@ -385,6 +451,8 @@ int init_q(iface_t *ifa, size_t size)
     sptr->next = NULL;
 
     newq->qhead = newq->qtail = NULL;
+    newq->drops=newq->reported=0;
+    newq->lastreport=0;
     newq->owner=ifa;
 
     pthread_mutex_init(&newq->q_mutex,NULL);
@@ -409,6 +477,48 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
             sptr->len);
 }
 
+/* macOS sigwait() can lose a process signal, so main uses a handler and pipe */
+static void sig_to_pipe(int sig)
+{
+    unsigned char c=sig;
+    int olderrno=errno;
+
+    (void) write(sigpipe[1],&c,1);
+    errno=olderrno;
+}
+
+static void report_drops(ioqueue_t *q, unsigned long n, unsigned long total)
+{
+    if (q->owner->type == GLOBAL) {
+        DEBUG(4,catgets(cat,2,34,
+                "Sentence dropped: inputs exceed processing capacity"));
+        if (n)
+            DEBUG(1,catgets(cat,2,60,
+                    "Inputs exceed processing capacity. Sentences dropped: %lu (total %lu)"),
+                    n,total);
+    } else {
+        DEBUG(4,catgets(cat,2,33,"Sentence dropped: output %s can't keep up"),
+                q->owner->name);
+        if (n)
+            DEBUG(1,catgets(cat,2,59,
+                    "Output %s can't keep up. Sentences dropped: %lu (total %lu)"),
+                    q->owner->name,n,total);
+    }
+}
+
+static void report_total_drops(ioqueue_t *q)
+{
+    if (q->owner->type == GLOBAL) {
+        if (q->drops)
+            DEBUG(1,catgets(cat,2,62,
+                    "Total sentences dropped because inputs exceeded processing capacity: %lu"),
+                    q->drops);
+    } else if (q->drops) {
+        DEBUG(1,catgets(cat,2,61,"Total sentences dropped by output %s: %lu"),
+                q->owner->name,q->drops);
+    }
+}
+
 /*
  * Add an senblk to an ioqueue
  * Args: Pointer to senblk and Pointer to queue it is to be added to
@@ -416,7 +526,9 @@ senblk_t *senblk_copy(senblk_t *dptr,senblk_t *sptr)
  */
 void push_senblk(senblk_t *sptr, ioqueue_t *q)
 {
-    senblk_t *tptr;
+    senblk_t *tptr=NULL;
+    unsigned long newdrops=0,total=0;
+    time_t now;
 
     pthread_mutex_lock(&q->q_mutex);
 
@@ -430,14 +542,20 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
             q->free=q->free->next;
         } else {
             /* ...if not steal from the head of the queue, dropping previous
-               contents. */
-            tptr=q->qhead;
-            q->qhead=q->qhead->next;
-            if (q->drops < 0)
-                q->drops++;
-            DEBUG(4,"Dropped senblk q=%s",(q->owner->name)?q->owner->name:"(unknown)");
+               contents. If the reader holds the only senblk, drop this one */
+            if ((tptr=q->qhead) && (q->qhead=tptr->next) == NULL)
+                q->qtail=NULL;
+            total=++q->drops;
+            if (debuglevel >= 1 &&
+                    (now=time(NULL)) - q->lastreport >= dropinterval) {
+                newdrops=q->drops-q->reported;
+                q->reported=q->drops;
+                q->lastreport=now;
+            }
         }
-    
+    }
+
+    if (tptr) {
         (void) senblk_copy(tptr,sptr);
     
         /* If there is anything on the queue already, set it's "next" member
@@ -456,6 +574,9 @@ void push_senblk(senblk_t *sptr, ioqueue_t *q)
     }
     pthread_cond_broadcast(&q->freshmeat);
     pthread_mutex_unlock(&q->q_mutex);
+    /* Logging can act on a pending cancel, so not while holding q_mutex */
+    if (total)
+        report_drops(q,newdrops,total);
 }
 
 /*
@@ -470,22 +591,16 @@ senblk_t *next_senblk(ioqueue_t *q)
     senblk_t *tptr;
 
     pthread_mutex_lock(&q->q_mutex);
-    while ((tptr = q->qhead) == NULL) {
-        /* No data available for reading */
-        if (!q->active) {
-            /* Return NULL if the queue has been shut down */
-            pthread_mutex_unlock(&q->q_mutex);
-            return ((senblk_t *)NULL);
-        }
-        /* Wait until something is available */
+    pthread_cleanup_push(unlock_mutex,&q->q_mutex);
+    /* Wait for data unless the queue has been shut down */
+    while ((tptr = q->qhead) == NULL && q->active)
         pthread_cond_wait(&q->freshmeat,&q->q_mutex);
-    }
 
     /* set qhead to next element (which may be NULL)
        If the last element in the queue, set the tail pointer to NULL too */
-    if ((q->qhead=tptr->next) == NULL)
+    if (tptr && (q->qhead=tptr->next) == NULL)
         q->qtail=NULL;
-    pthread_mutex_unlock(&q->q_mutex);
+    pthread_cleanup_pop(1);
     return(tptr);
 }
 
@@ -510,22 +625,13 @@ senblk_t *last_senblk(ioqueue_t *q)
         q->qhead=tptr;
     }
 
-    while ((tptr = q->qhead) == NULL) {
-        /* No data available for reading */
-        if (!q->active) {
-            /* Return NULL if the queue has been shut down */
-            pthread_mutex_unlock(&q->q_mutex);
-            return ((senblk_t *)NULL);
-        }
-        /* Wait until something is available */
+    pthread_cleanup_push(unlock_mutex,&q->q_mutex);
+    while ((tptr = q->qhead) == NULL && q->active)
         pthread_cond_wait(&q->freshmeat,&q->q_mutex);
-    }
 
-    /* set qhead to next element (which may be NULL)
-       If the last element in the queue, set the tail pointer to NULL too */
-    if ((q->qhead=tptr->next) == NULL)
+    if (tptr && (q->qhead=tptr->next) == NULL)
         q->qtail=NULL;
-    pthread_mutex_unlock(&q->q_mutex);
+    pthread_cleanup_pop(1);
     return(tptr);
 }
 
@@ -580,7 +686,7 @@ iface_t *get_default_global()
     ifg->flags=0;
     ifg->logto=LOG_DAEMON;
     ifp->strict=-1;
-    ifp->checksum=0;
+    ifp->checksum=CKSM_NO;
     ifp->info = (void *)ifg;
 
     return(ifp);
@@ -606,6 +712,9 @@ int process_prop(senblk_t *sptr, iface_t *eptr)
         } else
             return -1;
         break;
+    case 'I':
+        /* Informational message from another kplex instance */
+        return 1;
     case 'C':
         /* Command: None currently defined */
     case 'R':
@@ -639,10 +748,6 @@ void *run_engine(void *info)
     for (;;) {
         sptr = next_senblk(eptr->q);
 
-        if (sptr==NULL)
-            /* Queue has been marked inactive */
-            break;
-
         if (isprop(sptr)) {
             if (process_prop(sptr,eptr)) {
                 senblk_free(sptr,eptr->q);
@@ -661,6 +766,12 @@ void *run_engine(void *info)
             }
             pthread_mutex_unlock(&eptr->lists->io_mutex);
         }
+
+        if (sptr == NULL) {
+            /* Queue has been marked inactive */
+            break;
+        }
+
         senblk_free(sptr,eptr->q);
     }
     pthread_exit(&retval);
@@ -671,29 +782,27 @@ void *run_engine(void *info)
  * depending on direction
  * Args: Pointer to interface structure (cast to void *)
  * Returns: Nothing
- * We should come into this with SIGUSR1 blocked
+ * Cancellation is deferred until initialization is complete
  */
 void start_interface(void *ptr)
 {
     iface_t *ifa = (iface_t *)ptr;
     iface_t **lptr;
     iface_t **iptr;
-    sigset_t set;
 
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,NULL);
     pthread_mutex_lock(&ifa->lists->io_mutex);
     ifa->tid = pthread_self();
 
     if (pthread_setspecific(ifkey,ptr)) {
-        perror("Falied to set key");
+        perror(catgets(cat,2,35,"Falied to set key"));
         exit(1);
     }
 
     for (iptr=&ifa->lists->initialized;*iptr!=ifa;iptr=&(*iptr)->next)
         if (*iptr == NULL) {
-            perror("interface does not exist on initialized list!");
+            perror(catgets(cat,2,36,
+                    "interface does not exist on initialized list!"));
             exit(1);
         }
 
@@ -720,7 +829,7 @@ void start_interface(void *ptr)
             pthread_cond_wait(&ifa->lists->init_cond,&ifa->lists->io_mutex);
 
     pthread_mutex_unlock(&ifa->lists->io_mutex);
-    pthread_sigmask(SIG_UNBLOCK,&set,NULL);
+    restore_cancel(PTHREAD_CANCEL_ENABLE);
     if (ifa->direction == IN) {
         ifa->read(ifa);
     } else
@@ -758,6 +867,7 @@ void free_if_data(iface_t *ifa)
 {
     if ((ifa->direction == OUT) && ifa->q) {
         /* output interfaces have queues which need freeing */
+        report_total_drops(ifa->q);
         free(ifa->q->base);
         free(ifa->q);
     }
@@ -780,14 +890,40 @@ void free_if_data(iface_t *ifa)
             pthread_mutex_unlock(&ifa->pair->q->q_mutex);
         } else {
             if (ifa->pair->tid)
-                pthread_kill(ifa->pair->tid,SIGUSR1);
+                pthread_cancel(ifa->pair->tid);
             else
                 ifa->pair->direction = NONE;
         }
     } else
-        if (ifa->name && !(ifa->id & IDMINORMASK)) {
+        if (ifa->name) {
             free(ifa->name);
        }
+}
+
+/* Free an interface, and any pair it created, after its init function fails */
+static void free_failed_iface(iface_t *ifa)
+{
+    iface_t *pair=ifa->pair;
+
+    free_options(ifa->options);
+    free(ifa->name);
+    free_filter(ifa->ifilter);
+    free_filter(ifa->ofilter);
+    if (ifa->q) {
+        free(ifa->q->base);
+        free(ifa->q);
+    }
+    if (ifa->info) {
+        if (ifa->cleanup)
+            ifa->cleanup(ifa);
+        free(ifa->info);
+    }
+    free(ifa);
+    if (pair) {
+        pair->pair=NULL;
+        pair->name=NULL;
+        free_failed_iface(pair);
+    }
 }
 
 /*
@@ -854,14 +990,18 @@ int unlink_interface(iface_t *ifa)
 void iface_destroy(void *ifptr)
 {
     iface_t *ifa = (iface_t *) ifptr;
+    int oldstate;
 
-    DEBUG(3,"Cleaning up data for exiting %s %s %s id %x",
-            (ifa->direction == IN)?"input":"output",(ifa->id & IDMINORBITS)?
-            "connection":"interface",ifa->name,ifa->id);
-    sigset_t set,saved;
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &set, &saved);
+    /* Before logging, which could otherwise act on a cancel here */
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
+    DEBUG(3,catgets(cat,2,37,"Cleaning up data for exiting %s %s %s id %x"),
+            (ifa->direction == IN)?catgets(cat,2,38,"input"):
+            catgets(cat,2,39,"output"),(ifa->id & IDMINORMASK)?
+            catgets(cat,2,41,"connection"):catgets(cat,2,40,"interface"),
+            ifa->name,ifa->id);
+    if (ifa->heartbeat && ifa->q) {
+        stop_heartbeat(ifa);
+    }
     pthread_mutex_lock(&ifa->lists->io_mutex);
     if (ifa->tid) {
         unlink_interface(ifa);
@@ -871,7 +1011,7 @@ void iface_destroy(void *ifptr)
         free_if_data(ifa);
 
     pthread_mutex_unlock(&ifa->lists->io_mutex);
-    pthread_sigmask(SIG_SETMASK,&saved,NULL);
+    pthread_setcancelstate(oldstate,NULL);
 }
 
 /*
@@ -891,6 +1031,53 @@ sfilter_t *addfilter(sfilter_t *filter)
 }
 
 /*
+ * Get a filter for a new connection.  Rate limit state is per connection
+ * Args: pointer to the listening interface's filter
+ * Returns: the shared filter, or a copy if it has rate limits. NULL on error
+ */
+sfilter_t *copyfilter(sfilter_t *filter)
+{
+    sfilter_t *newf;
+    sf_rule_t *rptr,**nptr;
+
+    if (!filter)
+        return(NULL);
+
+    for (rptr=filter->rules;rptr;rptr=rptr->next)
+        if (rptr->type == LIMIT)
+            break;
+    if (filter->type != FILTER || rptr == NULL)
+        return(addfilter(filter));
+
+    if ((newf=(sfilter_t *) malloc(sizeof(sfilter_t))) == NULL)
+        return(NULL);
+    newf->type=FILTER;
+    newf->refcount=1;
+    newf->rules=NULL;
+    pthread_mutex_init(&newf->lock,NULL);
+
+    for (nptr=&newf->rules,rptr=filter->rules;rptr;rptr=rptr->next) {
+        if ((*nptr=(sf_rule_t *) malloc(sizeof(sf_rule_t))) == NULL) {
+            free_filter(newf);
+            return(NULL);
+        }
+        memcpy(*nptr,rptr,sizeof(sf_rule_t));
+        (*nptr)->next=NULL;
+        if (rptr->type == LIMIT) {
+            if (((*nptr)->info.limit=(struct ratelimit *)
+                    malloc(sizeof(struct ratelimit))) == NULL) {
+                free_filter(newf);
+                return(NULL);
+            }
+            memset((*nptr)->info.limit,0,sizeof(struct ratelimit));
+            (*nptr)->info.limit->timeout=rptr->info.limit->timeout;
+        }
+        nptr=&(*nptr)->next;
+    }
+    return(newf);
+}
+
+/*
  * Duplicate an interface
  * Used when creating IN/OUT pair for bidirectional communication
  * Args: pointer to interface to be duplicated
@@ -902,6 +1089,9 @@ iface_t *ifdup (iface_t *ifa)
 
     if ((newif=(iface_t *) malloc(sizeof(iface_t))) == (iface_t *) NULL)
         return(NULL);
+
+    memset(newif,0,sizeof(iface_t));
+
     if (iftypes[ifa->type].ifdup_func) {
         if ((newif->info=(*iftypes[ifa->type].ifdup_func)(ifa->info)) == NULL) {
             free(newif);
@@ -927,6 +1117,7 @@ iface_t *ifdup (iface_t *ifa)
     newif->ifilter=addfilter(ifa->ifilter);
     newif->ofilter=addfilter(ifa->ofilter);
     newif->checksum=ifa->checksum;
+    newif->heartbeat = 0;
     newif->strict=ifa->strict;
     return(newif);
 }
@@ -950,47 +1141,13 @@ char *get_def_config()
         if ((pw=getpwuid(getuid())))
             confptr=pw->pw_dir;
     if (confptr) {
-        if ((buf = malloc(strlen(confptr)+strlen(KPLEXHOMECONF)+2)) == NULL) {
-            perror("failed to allocate memory");
+        if ((buf = (char *) malloc(strlen(confptr)+strlen(KPLEXHOMECONF)+2))
+                == NULL) {
+            perror(catgets(cat,2,2,"failed to allocate memory"));
             exit(1);
         }
         strcpy(buf,confptr);
         strcat(buf,"/");
-
-#ifdef KPLEXHOMECONFOSX
-/*
- * Deprecate OSX specific config file.  This seemed like a good idea at the time
- * but has no apparent advantage  over ~/.kplex.conf
- */
-        int doosxconf=1;
-        size_t osxlen,baselen;
-
-        if ((osxlen=strlen(KPLEXHOMECONFOSX)) <
-                (baselen=strlen(KPLEXOLDHOMECONFOSX))) {
-            osxlen=baselen;
-        }
-
-        if ((strlen(KPLEXHOMECONF)) < osxlen) {
-            if (realloc(buf,(baselen=strlen(buf))+osxlen+1) == NULL) {
-                perror("Can't query OSX config file");
-                doosxconf=0;
-            }
-        }
-
-        if (doosxconf) {
-            strcat(buf,KPLEXOLDHOMECONFOSX);
-            if (!access(buf,F_OK)) {
-                logwarn("Use of %s is deprecated for kplex config.\nPlease move this file to ~/%s to suppress this warning",buf,KPLEXHOMECONF);
-                return(buf);
-            }
-            strcpy(buf+baselen,KPLEXHOMECONFOSX);
-            if (!access(buf,F_OK)) {
-                return(buf);
-            }
-            buf[baselen]='\0';
-        }
-#endif
-
         strcat(buf,KPLEXHOMECONF);
         if (!access(buf,F_OK))
             return(buf);
@@ -1009,7 +1166,8 @@ char *get_def_config()
  */
 int string2facility(char *fac)
 {
-    int facnum;
+    static const int local[] = { LOG_LOCAL0, LOG_LOCAL1, LOG_LOCAL2,
+            LOG_LOCAL3, LOG_LOCAL4, LOG_LOCAL5, LOG_LOCAL6, LOG_LOCAL7 };
 
     if (!strcasecmp(fac,"kern"))
         return(LOG_KERN);
@@ -1034,11 +1192,9 @@ int string2facility(char *fac)
     if (!strcasecmp(fac,"ftp"))
         return(LOG_FTP);
     /* if we don't map to "localX" where X is 0-7, return error */
-    if (strncasecmp(fac,"local",5) || (*fac + 6))
+    if (strncasecmp(fac,"local",5) || fac[5] < '0' || fac[5] > '7' || fac[6])
         return(-1);
-    if ((facnum = (((int) *fac+5) - 32) < 16) || facnum > 23)
-        return(-1);
-    return(facnum<<3);
+    return(local[fac[5] - '0']);
 }
 
 /*
@@ -1060,7 +1216,9 @@ int name2id(sfilter_t *filter)
             if (rptr->src.name == NULL)
                 continue;
             if (!(id=namelookup(rptr->src.name))) {
-                logwarn("Unknown interface \'%s\' in filter rules",rptr->src.name);
+                logwarn(catgets(cat,2,44,
+                        "Unknown interface \'%s\' in filter rules"),
+                        rptr->src.name);
                 return(-1);
             }
             free(rptr->src.name);
@@ -1073,7 +1231,9 @@ int name2id(sfilter_t *filter)
     for (rptr=filter->rules;rptr;rptr=rptr->next)
         for (sptr=rptr->info.source;sptr;sptr=sptr->next) {
             if (!(id=namelookup(sptr->src.name))) {
-               logwarn("Unknown interface \'%s\' in failover rules",sptr->src.name);
+               logwarn(catgets(cat,2,45,
+                        "Unknown interface \'%s\' in failover rules"),
+                        sptr->src.name);
                 return(-1);
             }
             free(sptr->src.name);
@@ -1088,6 +1248,7 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
     struct kopts *optr;
     size_t qsize=DEFQSIZE;
     struct if_engine *ifg = (struct if_engine *) e_info->info;
+    char *eptr;
 
     if (e_info->options) {
         for (optr=e_info->options;optr->next;optr=optr->next);
@@ -1099,7 +1260,14 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
     for (optr=e_info->options;optr;optr=optr->next) {
         if (!strcasecmp(optr->var,"qsize")) {
             if(!(qsize = atoi(optr->val))) {
-                fprintf(stderr,"Invalid queue size: %s\n",optr->val);
+                fprintf(stderr,catgets(cat,2,46,"Invalid queue size: %s\n"),
+                        optr->val);
+                exit(1);
+            }
+        } else if (!strcasecmp(optr->var,"dropinterval")) {
+            if ((dropinterval = atoi(optr->val)) <= 0) {
+                fprintf(stderr,catgets(cat,2,63,"Invalid drop interval: %s\n"),
+                        optr->val);
                 exit(1);
             }
         } else if (!strcasecmp(optr->var,"mode")) {
@@ -1108,32 +1276,46 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
             else if (!strcasecmp(optr->val,"foreground"))
                 ifg->flags &= ~K_BACKGROUND;
             else
-                fprintf(stderr,"Warning: unrecognized mode \'%s\' specified\n",optr->val);
+                fprintf(stderr,catgets(cat,2,47,
+                        "Warning: unrecognized mode \'%s\' specified\n"),
+                        optr->val);
         } else if (!strcasecmp(optr->var,"logto")) {
             if ((ifg->logto = string2facility(optr->val)) < 0) {
-                fprintf(stderr,"Unknown log facility \'%s\' specified\n",optr->val);
+                fprintf(stderr,catgets(cat,2,48,
+                        "Unknown log facility \'%s\' specified\n"),optr->val);
                 exit(1);
             }
         } else if (!strcasecmp(optr->var,"debuglevel")) {
             if ((*optr->val < '0') || (*optr->val > '9') || *(optr->val+1)) {
-                fprintf(stderr,"Bad debug level \"%s\": Must be 0-9\n",optr->val);
-                exit(0);
+                fprintf(stderr,catgets(cat,2,49,
+                        "Bad debug level \"%s\": Must be 0-9\n"),optr->val);
+                exit(1);
             } else {
                 debuglevel = (int) (*optr->val - '0');
             }
         } else if (!strcasecmp(optr->var,"graceperiod")) {
-            if (((graceperiod=(time_t) strtoumax(optr->val,NULL,0)) == 0) &&
-                    (errno)) {
-                fprintf(stderr,"Bad value for graceperiod: %s\n",optr->val);
+            errno=0;
+            graceperiod=(time_t) strtoumax(optr->val,&eptr,0);
+            if (errno || eptr == optr->val || *eptr) {
+                fprintf(stderr,catgets(cat,2,50,
+                        "Bad value for graceperiod: %s\n"),
+                        optr->val);
                 exit(1);
             }
         } else if (!strcasecmp(optr->var,"checksum")) {
-            if (!strcasecmp(optr->val,"yes"))
-                e_info->checksum=1;
+            if (!strcasecmp(optr->val,"yes") || !strcasecmp(optr->val,"strict"))
+                e_info->checksum=CKSM_STRICT;
             else if (!strcasecmp(optr->val,"no"))
-                e_info->checksum=0;
+                e_info->checksum=CKSM_NO;
+            else if (!strcasecmp(optr->val,"loose"))
+                e_info->checksum=CKSM_LOOSE;
+            else if (!strcasecmp(optr->val,"add"))
+                e_info->checksum=CKSM_ADD;
+            else if (!strcasecmp(optr->val,"addonly"))
+                e_info->checksum=CKSM_ADDONLY;
             else {
-                fprintf(stderr,"Checksum option must be either \'yes\' or \'no\'\n");
+                fprintf(stderr,"%s",catgets(cat,2,51,
+                        "Checksum option must be one of: \'yes\',\'no\',\'strict\',\'loose\',\'add\',\'addonly\'\n"));
                 exit(1);
             }
         } else if (!strcasecmp(optr->var,"strict")) {
@@ -1142,22 +1324,25 @@ int proc_engine_options(iface_t *e_info,struct kopts *options)
             else if (!strcasecmp(optr->val,"no"))
                 e_info->strict=0;
             else {
-                fprintf(stderr,"Strict option must be either \'yes\' or \'no\'\n");
+                fprintf(stderr,"%s",catgets(cat,2,52,
+                        "Strict option must be either \'yes\' or \'no\'\n"));
                 exit(1);
             }
         } else if (!strcasecmp(optr->var,"failover")) {
             if (addfailover(&e_info->ofilter,optr->val) != 0) {
-                fprintf(stderr,"Failed to add failover %s\n",optr->val);
+                fprintf(stderr,catgets(cat,2,53,
+                        "Failed to add failover %s\n"),optr->val);
                 exit(1);
             }
         } else {
-            fprintf(stderr,"Warning: Unrecognized option \'%s\'\n",optr->var);
-            exit(0);
+            fprintf(stderr,catgets(cat,2,54,
+                    "Warning: Unrecognized option \'%s\'\n"),optr->var);
+            exit(1);
         }
     }
 
     if (init_q(e_info, qsize) < 0) {
-        perror("failed to initiate queue");
+        perror(catgets(cat,2,55,"failed to initiate queue"));
         exit(1);
     }
     return(0);
@@ -1226,7 +1411,7 @@ void do_read(iface_t *ifa)
     senblk_t sblk;
     char buf[BUFSIZ];
     char tbuf[TAGMAX];
-    char *bptr,*eptr,*ptr;
+    char *bptr,*eptr,*ptr,*csum;
     int nread,countmax,count=0;
     enum sstate senstate;
     int nocr=flag_test(ifa,F_NOCR)?1:0;
@@ -1243,6 +1428,7 @@ void do_read(iface_t *ifa)
                 countmax=SENMAX-(nocr|loose);
                 count=1;
                 *ptr++=*bptr;
+                csum=0;
                 senstate=SEN_SENPROC;
                 continue;
             case '\\':
@@ -1252,7 +1438,8 @@ void do_read(iface_t *ifa)
                 } else {
                     senstate=SEN_TAGPROC;
                     ptr=tbuf;
-                    countmax=TAGMAX-1;
+                    /* Leave room for the closing '\' */
+                    countmax=TAGMAX-2;
                     *ptr++=*bptr;
                     count=1;
                 }
@@ -1260,7 +1447,7 @@ void do_read(iface_t *ifa)
             case '\r':
             case '\n':
             case '\0':
-                if (senstate == SEN_SENPROC || senstate == SEN_TAGSEEN) {
+                if (senstate == SEN_SENPROC) {
                     if (loose || (nocr && *bptr == '\n')) {
                         *ptr++='\r';
                         *ptr='\n';
@@ -1286,15 +1473,30 @@ void do_read(iface_t *ifa)
                     senstate = SEN_NODATA;
                     continue;
                 }
-                /* If we're not checksumming OR the checksum is correct OR
-                 * it's a zero length packet, the first clause is false which
-                 * is true when negated...*/
-                if (!(ifa->checksum && checkcksum(&sblk) && (sblk.len > 0 )) &&
+                /* Logic below is a bit gnarly..
+                 * A sentence is passed if
+                 * - It's at least 5 characters excluding start, trailers
+                 *   and checksum
+                 * - There's only two characters after the '*' (excl CR/NL)
+                 * - Checksumming is not mandated OR checksum check succeeds
+                 * - It passes filtering
+                 * Otherwise it is discarded
+                 */
+                if (sblk.len >= ((csum)?11:8) && !(csum && (ptr - csum != 4)) &&
+                        !(ifa->checksum && checkcksum(&sblk,ifa->checksum)) &&
                         senfilter(&sblk,ifa->ifilter) == 0) {
                     push_senblk(&sblk,ifa->q);
                 }
                 senstate=SEN_NODATA;
                 continue;
+            case '*':
+                if (senstate == SEN_SENPROC) {
+                    if (csum) {
+                        senstate=SEN_NODATA;
+                        continue;
+                    }
+                    csum = ptr;
+                }
             default:
                 break;
             }
@@ -1323,37 +1525,59 @@ void do_read(iface_t *ifa)
  */
 char * mkname(iface_t *ifa, unsigned int i)
 {
-    char *ptr,*dst;
     char nambuf[128];
 
-    /* auto assigned names are "_<type>-<id>", e.g. "_udp-2" */
-
-    for (ptr=iftypes[ifa->type].name,dst=nambuf,*dst++='_';*ptr;ptr++)
-        *dst++=*ptr;
-
-    *dst++='-';
-    *dst++='i';
-    *dst++='d';
-
-    do {
-        *dst++='0'+(i%10);
-        i/=10;
-    } while(i);
-
-    *dst=*(dst+1)='\0';
+    /* auto assigned names are "_<type>-id<index>", e.g. "_udp-id2" */
+    (void) snprintf(nambuf,sizeof(nambuf),"_%s-id%u",iftypes[ifa->type].name,i);
 
     /* We *could* Append stuff until a unique name was found but that's
      * unnecessary complexity.  Return simple error instead */
 
     if (namelookup(nambuf)) {
-        logerr(0,"\"%s\" already specified as an interface name",nambuf);
+        logerr(0,catgets(cat,2,56,
+                "\"%s\" already specified as an interface name"),
+                nambuf);
         return(NULL);
     }
 
     return(strdup(nambuf));
 }        
 
-    
+nl_catd init_i8n()
+{
+    char * tmpbuf;
+    char *lang;
+
+    /* initialize i8n: First try NLSPATH/defaults */
+    setlocale(LC_ALL,"");
+
+    if ((cat = catopen("kplex.cat",NL_CAT_LOCALE)) == (nl_catd) -1) {
+        /* try our compiled-in default */
+        if ((lang=getenv("LANG")) || (lang=setlocale(LC_MESSAGES,NULL))) {
+            if (strcmp(lang,"POSIX") && strcmp(lang,"C") &&
+                    (strlen(lang) >= 2) && ( lang[2] == '\0' ||
+                    (lang[2] == '_') || (lang[2] == '.'))) { 
+                if ((tmpbuf = (char *) malloc(strlen(SHAREDIR) +
+                        strlen("/locale//kplex.cat") + (size_t) 6)) == NULL) {
+                    perror("Failed to allocate memory");
+                    exit(1);
+                }
+
+                if (strlen(lang) >= 5) {
+                    sprintf(tmpbuf,"%s/locale/%.5s/kplex.cat",SHAREDIR,lang);
+                    cat = catopen(tmpbuf,0);
+                }
+                if (cat == (nl_catd) -1) {
+                    sprintf(tmpbuf,"%s/locale/%.2s/kplex.cat",SHAREDIR,lang);
+                    cat = catopen(tmpbuf,0);
+                }
+                free(tmpbuf);
+            }
+        }
+    }
+    return cat;
+}
+
 int main(int argc, char ** argv)
 {
     char *tmpbuf;
@@ -1379,13 +1603,17 @@ int main(int argc, char ** argv)
     .initialized = NULL,
     .outputs = NULL,
     .inputs = NULL,
-    .dead = NULL
+    .dead = NULL,
+    .eventmgr = NULL
     };
     struct rlimit lim;
     struct flock *fl;
     int gotinputs=0;
     int rcvdsig;
+    unsigned char sigc;
     struct sigaction sa;
+
+    (void) init_i8n();
 
     pthread_mutex_init(&lists.io_mutex,NULL);
 
@@ -1395,11 +1623,11 @@ int main(int argc, char ** argv)
             case 'd':
                 if (*(optarg+1)) {
                     /* debuglevel is more than one character long */
-                    fprintf(stderr,"Bad debug level \"%s\": Must be 0-9\n",
-                            optarg);
+                    fprintf(stderr,catgets(cat,2,1,
+                            "Bad debug level \"%s\": Must be 0-9\n"),optarg);
                     err++;
                 } else if ((tmpbuf = (char *) malloc(13)) == NULL ) {
-                    logerr(errno,"failed to allocate memory");
+                    logerr(errno,catgets(cat,2,2,"failed to allocate memory"));
                     err++;
                 } else {
                     sprintf(tmpbuf,"debuglevel=%c",*optarg);
@@ -1431,7 +1659,7 @@ int main(int argc, char ** argv)
     }
 
     if (err) {
-        fprintf(stderr, "Usage: %s [-V] | [ -d <level> ] [ -p <pid file> ] [ -f <config file>] [-o <option=value>]... [<interface specification> ...]\n",argv[0]);
+        fprintf(stderr, catgets(cat,2,3,"Usage: %s [-V] | [ -d <level> ] [ -p <pid file> ] [ -f <config file>] [-o <option=value>]... [<interface specification> ...]\n"),argv[0]);
         exit(1);
     }
 
@@ -1442,16 +1670,16 @@ int main(int argc, char ** argv)
      */
     if ((config && (strcmp(config,"-"))) ||
             (!config && (config = get_def_config()))) {
-        DEBUG(1,"Using config file %s",config);
+        DEBUG(1,catgets(cat,2,4,"Using config file %s"),config);
         if ((engine=parse_file(config)) == NULL) {
-            fprintf(stderr,"Error parsing config file: %s\n",errno?
-                    strerror(errno):"Syntax Error");
+            fprintf(stderr,catgets(cat,2,5,"Error parsing config file: %s\n"),
+                    errno?strerror(errno):catgets(cat,2,6,"Syntax Error"));
             exit(1);
         }
     } else {
         /* global options for engine configuration are also returned in config
          * file parsing. If we didn't do that, get default options here */
-        DEBUG(1,"Not using config file");
+        DEBUG(1,catgets(cat,2,7,"Not using config file"));
         engine = get_default_global();
     }
 
@@ -1462,7 +1690,8 @@ int main(int argc, char ** argv)
 
     for (tiptr=&engine->next;optind < argc;optind++) {
         if (!(ifptr=parse_arg(argv[optind]))) {
-            fprintf(stderr,"Failed to parse interface specifier %s\n",
+            fprintf(stderr,catgets(cat,2,8,
+                    "Failed to parse interface specifier %s\n"),
                     argv[optind]);
             exit(1);
         }
@@ -1483,7 +1712,7 @@ int main(int argc, char ** argv)
     ifg=(struct if_engine *)engine->info;
     if (ifg->flags & K_BACKGROUND) {
          if ((pid = fork()) < 0) {
-            perror("fork failed");
+            perror(catgets(cat,2,9,"fork failed"));
             exit(1);
         } else if (pid) {
             sigwait(&set,&rcvdsig);
@@ -1508,12 +1737,13 @@ int main(int argc, char ** argv)
     if (pidfile) {
         /* Check for pidfile and lock it if not locked already */
         if ((pfd=open(pidfile,O_RDWR|O_CREAT,0644)) < 0) {
-            fprintf(stderr,"Could not create pid file: %s",strerror(errno));
+            fprintf(stderr,catgets(cat,2,11,"Could not create pid file: %s"),
+                    strerror(errno));
             exit(1);
         }
 
         if ((fl=(struct flock *) malloc(sizeof(struct flock))) == NULL) {
-            perror("Could not allocate memory for pid lock");
+            perror(catgets(cat,2,12,"Could not allocate memory for pid lock"));
             exit(1);
         }
 
@@ -1522,23 +1752,31 @@ int main(int argc, char ** argv)
         fl->l_start=0;
         fl->l_len=0;
 
-        if ((err=fcntl(pfd,F_SETLK,fl)) < 0) {
-            if (errno == EACCES || err == EAGAIN ) {
-                fprintf(stderr,"pid file %s currently lock by pid %d\n",pidfile,
-                        (int) fl->l_pid); 
+        if (fcntl(pfd,F_SETLK,fl) < 0) {
+            if (errno == EACCES || errno == EAGAIN) {
+                (void) fcntl(pfd,F_GETLK,fl);
+                fprintf(stderr,catgets(cat,2,13,
+                        "pid file %s currently lock by pid %d\n"),pidfile,
+                        (int) fl->l_pid);
             } else {
-                fprintf(stderr,"Could not lock pid file %s: %s\n",pidfile,
-                        strerror(err));
+                fprintf(stderr,catgets(cat,2,14,
+                        "Could not lock pid file %s: %s\n"),pidfile,
+                        strerror(errno));
             }
             exit(1);
         }
         if (truncate(pidfile,0) < 0) {
-            fprintf(stderr,"Could not truncate pid file %s: %s\n",pidfile,
+            fprintf(stderr,catgets(cat,2,15,
+                    "Could not truncate pid file %s: %s\n"),pidfile,
                     strerror(errno));
             exit(1);
         }
 
         dprintf(pfd,"%d",getpid());
+
+        /* Background mode changes directory before we unlink this */
+        if (*pidfile != '/' && (tmpbuf=realpath(pidfile,NULL)) != NULL)
+            pidfile=tmpbuf;
     }
 
     if (ifg->flags & K_BACKGROUND) {
@@ -1578,16 +1816,18 @@ int main(int argc, char ** argv)
      * corrected
      */
     if (getrlimit(RLIMIT_NOFILE,&lim) < 0)
-            logterm(errno,"Couldn't get resource limits");
+            logterm(errno,catgets(cat,2,16,"Couldn't get resource limits"));
     if (lim.rlim_cur > 1<<IDMINORBITS) {
-        DEBUG(3,"Lowering NOFILE from %u to %u",lim.rlim_cur,1<<IDMINORBITS);
+        DEBUG(3,catgets(cat,2,17,
+                "Lowering NOFILE from %u to %u"),lim.rlim_cur,1<<IDMINORBITS);
         lim.rlim_cur=1<<IDMINORBITS;
         if(setrlimit(RLIMIT_NOFILE,&lim) < 0)
-            logterm(errno,"Could not set file descriptor limit");
+            logterm(errno,catgets(cat,2,18,
+                    "Could not set file descriptor limit"));
     }
 
-    DEBUG(1,"kplex starting, config file %s",
-            (config && strcmp(config,"-"))?config:"<none>");
+    DEBUG(1,catgets(cat,2,19,"kplex starting, config file %s"),
+            (config && strcmp(config,"-"))?config:catgets(cat,2,20,"<none>"));
 
     /* our list of "real" interfaces starts after the first which is the
      * dummy "interface" specifying the multiplexing engine
@@ -1599,32 +1839,33 @@ int main(int argc, char ** argv)
         ifptr2 = ifptr->next;
 
         if (i == MAXINTERFACES)
-            logterm(0,"Too many interfaces");
+            logterm(0,catgets(cat,2,21,"Too many interfaces"));
         ifptr->id=++i<<IDMINORBITS;
         if (!ifptr->name) {
             if (!(ifptr->name=mkname(ifptr,i)))
-                logterm(errno,"Failed to make interface name");
+                logterm(errno,catgets(cat,2,22,
+                        "Failed to make interface name"));
         }
 
         if (insertname(ifptr->name,ifptr->id) < 0)
-            logterm(errno,"Failed to associate interface name and id");
+            logterm(0,catgets(cat,2,23,
+                    "Failed to associate interface name and id"));
 
         ifptr->lists = &lists;
 
         if ((rptr=(*iftypes[ifptr->type].init_func)(ifptr)) == NULL) {
-            logerr(0,"Failed to initialize Interface %s",(ifptr->name)?
-                    ifptr->name:"(unnamed)");
+            logerr(0,catgets(cat,2,24,"Failed to initialize Interface %s"),
+                    (ifptr->name)?ifptr->name:catgets(cat,2,25,"(unnamed)"));
             if (!flag_test(ifptr,F_OPTIONAL)) {
+                free_failed_iface(ifptr);
+                for (ifptr=ifptr2;ifptr;ifptr=ifptr2) {
+                    ifptr2=ifptr->next;
+                    free_failed_iface(ifptr);
+                }
                 timetodie++;
                 break;
             }
-            /* Free all resources associated with interface
-             * This is a bigger task than it looks.  Before the "optional"
-             * flag this was not an issue as we'd just be exiting after this
-             * Now we need to clean up properly but not yet implemented.  This
-             * is a little memory leak with each failed init attempt
-             */
-            free(ifptr);
+            free_failed_iface(ifptr);
             continue;
         }
         for (;ifptr;ifptr = ifptr->next) {
@@ -1635,7 +1876,7 @@ int main(int argc, char ** argv)
             if (ifptr->direction == IN)
                 ifptr->q=engine->q;
 
-            if (ifptr->checksum <0)
+            if (ifptr->checksum == CKSM_UNDEF)
                 ifptr->checksum = engine->checksum;
             if (ifptr->strict <0) {
                 if (engine->strict >= 0) {
@@ -1655,16 +1896,37 @@ int main(int argc, char ** argv)
      * mapping so we can update references to "name" with an id
      */
     for (ifptr=lists.initialized;ifptr;ifptr=ifptr->next) {
-        if (ifptr->direction != IN && ifptr->ofilter)
-            if (name2id(ifptr->ofilter))
-                logterm(errno,"Name to interface translation failed");
+        if ((ifptr->direction != IN && name2id(ifptr->ofilter)) ||
+                (ifptr->direction != OUT && name2id(ifptr->ifilter))) {
+            logerr(0,catgets(cat,2,26,
+                    "Name to interface translation failed"));
+            timetodie++;
+        }
+        if (ifptr->heartbeat) {
+            if (lists.eventmgr == NULL) {
+                if ((lists.eventmgr = init_evtmgr()) == NULL) {
+                    logterm(errno, catgets(cat,2,57,
+                            "failed to initialize event manager"));
+                }
+            }
+            if (ifptr->q && add_event(EVT_HB,(void *)ifptr,0) < 0) {
+                logterm(errno, catgets(cat,2,58,
+                        "failed to add interface heartbeat"));
+            }
+        }
     }
 
     /* Create the key for thread local storage: in this case for a pointer to
      * the interface each thread is handling
      */
     if (pthread_key_create(&ifkey,iface_destroy)) {
-        logerr(errno,"Error creating key");
+        logerr(errno,catgets(cat,2,27,"Error creating key"));
+        timetodie++;
+    }
+
+    if (name2id(engine->ofilter)) {
+        logerr(0,catgets(cat,2,28,
+                "Failed to translate interface names to IDs"));
         timetodie++;
     }
 
@@ -1676,9 +1938,6 @@ int main(int argc, char ** argv)
         exit(1);
     }
 
-    if (name2id(engine->ofilter))
-            logterm(errno,"Failed to translate interface names to IDs");
-
     if (engine->options)
         free_options(engine->options);
 
@@ -1686,10 +1945,6 @@ int main(int argc, char ** argv)
     reaper=pthread_self();
 
     sigemptyset(&set);
-    sigemptyset(&sa.sa_mask);
-    sa.sa_handler=terminate;
-    sa.sa_flags=0;
-    sigaction(SIGUSR1,&sa,NULL);
     sigaddset(&set,SIGUSR1);
     sigaddset(&set,SIGUSR2);
     sigaddset(&set,SIGALRM);
@@ -1716,13 +1971,35 @@ int main(int argc, char ** argv)
      * avoid deadlock on io_mutex
      */
     if (!gotinputs) {
-        logerr(0,"No Inputs!");
+        logerr(0,catgets(cat,2,29,"No Inputs!"));
         pthread_mutex_lock(&engine->q->q_mutex);
         engine->q->active=0;
         pthread_cond_broadcast(&engine->q->freshmeat);
         pthread_mutex_unlock(&engine->q->q_mutex);
         timetodie++;
     }
+
+    if (lists.eventmgr) {
+        if (!timetodie) {
+            if (pthread_create(&lists.eventmgr->tid,NULL,(void *)proc_events,
+                    (void *) NULL) == 0) {
+                lists.eventmgr->active=1;
+            }
+        }
+    }
+
+    if (pipe(sigpipe) < 0 || fcntl(sigpipe[1],F_SETFL,O_NONBLOCK) < 0)
+        logterm(errno,catgets(cat,2,64,"Could not create signal pipe"));
+    memset(&sa,0,sizeof(sa));
+    sa.sa_handler=sig_to_pipe;
+    sa.sa_flags=SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR2,&sa,NULL);
+    sigaction(SIGALRM,&sa,NULL);
+    sigaction(SIGTERM,&sa,NULL);
+    sigaction(SIGINT,&sa,NULL);
+    /* Only this thread takes them: others inherited the blocked mask */
+    pthread_sigmask(SIG_UNBLOCK,&set,NULL);
 
     /* While there are remaining outputs, wait until something is added to the 
      * dead list, reap everything on the dead list and check for outputs again
@@ -1738,7 +2015,8 @@ int main(int argc, char ** argv)
              * SIGUSR2 (notifications of termination from interface threads)
              * and (later) SIGALRM to notify of the grace period expiry
              */
-            (void) sigwait(&set,&rcvdsig);
+            while (read(sigpipe[0],&sigc,1) < 0 && errno == EINTR);
+            rcvdsig=sigc;
             pthread_mutex_lock(&lists.io_mutex);
         } else {
             rcvdsig = 0;
@@ -1752,27 +2030,25 @@ int main(int argc, char ** argv)
              */
             signal(SIGTERM,SIG_IGN);
             signal(SIGINT,SIG_IGN);
-            sigdelset(&set,SIGTERM);
-            sigdelset(&set,SIGINT);
             for (ifptr=lists.inputs;ifptr;ifptr=ifptr->next) {
-                pthread_kill(ifptr->tid,SIGUSR1);
+                pthread_cancel(ifptr->tid);
             }
             for (ifptr=lists.outputs;ifptr;ifptr=ifptr->next) {
                 if (ifptr->q == NULL)
-                    pthread_kill(ifptr->tid,SIGUSR1);
+                    pthread_cancel(ifptr->tid);
             }
             /* Set up the graceperiod alarm */
             if (graceperiod)
                 alarm(graceperiod);
         }
         if (rcvdsig == SIGALRM || graceperiod == 0) {
-            sigdelset(&set,SIGALRM);
+            signal(SIGALRM,SIG_IGN);
             /* Make sure we don't come back here with 0 graceperiod */
             if (graceperiod == 0)
                 graceperiod=1;
             for (ifptr=lists.outputs;ifptr;ifptr=ifptr->next) {
                 if (ifptr->q)
-                    pthread_kill(ifptr->tid,SIGUSR1);
+                    pthread_cancel(ifptr->tid);
             }
         }
         for (ifptr=lists.dead;ifptr;ifptr=lists.dead) {
@@ -1782,14 +2058,24 @@ int main(int argc, char ** argv)
         }
     }
 
+    /* Kill the event manager only after all other threads */
+    if (lists.eventmgr && lists.eventmgr->active) {
+        pthread_cancel(lists.eventmgr->tid);
+        pthread_join(lists.eventmgr->tid,NULL);
+    }
+
     /* For neatness... */
     pthread_mutex_unlock(&lists.io_mutex);
 
-    DEBUG(3,"Removing pid file");
+    DEBUG(3,catgets(cat,2,30,"Removing pid file"));
 
-    unlink(pidfile);
+    if (pidfile)
+        unlink(pidfile);
 
-    DEBUG(1,"Kplex exiting");
+    report_total_drops(engine->q);
+    DEBUG(1,catgets(cat,2,31,"Kplex exiting"));
+
+    catclose(cat);
 
     exit(0);
 }

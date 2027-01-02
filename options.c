@@ -1,6 +1,6 @@
 /* options.c.
- * This flie is part of kplex.
- * Copyright Keith Young 2012-2017
+ * This file is part of kplex.
+ * Copyright Keith Young 2012-2020
  * For copying information see the file COPYING distributed with this software
  *
  * This file deals with option parsing, either from a file or the command
@@ -21,22 +21,14 @@ static char configbuf[BUFSIZE];
 
 void lineerror(unsigned int line)
 {
-    fprintf(stderr,"Error parsing config file at line %d\n",line);
+    fprintf(stderr,catgets(cat,7,1,"Error parsing config file at line %d\n"),
+            line);
     exit(1);
 }
 
 enum itype name2type(const char *str)
 {
     struct iftypedef *iftptr;
-
-    /* fudge! Special case for bcast/mcast compatibility. This is ugly:
-     * need to fix */
-    if (!strcmp(str+1,"cast")) {
-        if (*str == 'b')
-            return BCAST;
-        if (*str == 'm')
-            return MCAST;
-    }
 
     for (iftptr=iftypes; iftptr->index != END; iftptr++)
         if (!strcmp(str,iftptr->name))
@@ -206,9 +198,9 @@ int next_config(FILE *fp, unsigned int *line, char **var, char **val)
         }
     }
     *ptr++='\0';
-    for (;*ptr == ' ' || *ptr == '\t';ptr++)
-        if (*ptr == '\n' || *ptr == '#' || *ptr == '\0')
-            return(0);
+    for (;*ptr == ' ' || *ptr == '\t';ptr++);
+    if (*ptr == '\n' || *ptr == '#' || *ptr == '\0')
+        return(0);
     return(-1);
 }
 
@@ -216,17 +208,25 @@ struct kopts *add_option(char *var, char *val)
 {
     struct kopts *vv;
 
-    if (((vv = (struct kopts *)malloc(sizeof(struct kopts))) == NULL) ||
-            ((vv->var = strdup(var)) == NULL) ||
+    if ((vv = (struct kopts *)malloc(sizeof(struct kopts))) == NULL)
+        return (NULL);
+    if (((vv->var = strdup(var)) == NULL) ||
             ((vv->val = strdup(val)) == NULL)) {
-        if (vv->var)
-            free(vv->var);
-        if (vv)
-            free(vv);
+        free(vv->var);
+        free(vv);
         return (NULL);
     }
     vv->next = NULL;
     return(vv);
+}
+
+/* Free a rule whose source name hasn't been converted to an id */
+static void free_rule(sf_rule_t *rule)
+{
+    if (rule->type == LIMIT)
+        free(rule->info.limit);
+    free(rule->src.name);
+    free(rule);
 }
 
 sfilter_t *getfilter(char *fstring)
@@ -251,12 +251,10 @@ sfilter_t *getfilter(char *fstring)
         else if (*fstring == '-')
             tfilter->type=DENY;
         else if (*fstring == '~') {
-            if ((tfilter->info.limit = (struct ratelimit *)
-                    malloc(sizeof(struct ratelimit))) == NULL) {
-                free(tfilter);
-                break;
-            }
             tfilter->type=LIMIT;
+            if ((tfilter->info.limit = (struct ratelimit *)
+                    malloc(sizeof(struct ratelimit))) == NULL)
+                break;
             memset(tfilter->info.limit,0,sizeof(struct ratelimit));
         } else
             break;
@@ -283,6 +281,10 @@ sfilter_t *getfilter(char *fstring)
                 break;
         }
 
+        if (tfilter->type == LIMIT && (*fstring != FILTEROPTDELIM ||
+                fstring[1] < '0' || fstring[1] > '9'))
+            break;
+
         if (*fstring == FILTEROPTDELIM) {
             if (tfilter->type == LIMIT) {
                 while(*++fstring) {
@@ -300,6 +302,7 @@ sfilter_t *getfilter(char *fstring)
         if ((*fstring == FILTERDELIM) || (*fstring == '\0')) {
             (*fptr)=tfilter;
             fptr=&tfilter->next;
+            tfilter=NULL;
             ok=1;
             if (*fstring == '\0')
                 break;
@@ -317,10 +320,10 @@ sfilter_t *getfilter(char *fstring)
     }
 
     if (tfilter)
-        free(tfilter);
+        free_rule(tfilter);
     for(;filter;filter=tfilter) {
         tfilter=filter->next;
-        free(filter);
+        free_rule(filter);
     }
     return(NULL);
 }
@@ -355,10 +358,16 @@ int add_common_opt(char *var, char *val,iface_t *ifp)
         } else
             return(-2);
     } else if (!strcmp(var,"checksum")) {
-        if (!strcasecmp(val,"yes")) {
-            ifp->checksum=1;
+        if (!strcasecmp(val,"yes") || !strcasecmp(val,"strict")) {
+            ifp->checksum=CKSM_STRICT;
         } else if (!strcasecmp(val,"no")) {
-            ifp->checksum=0;
+            ifp->checksum=CKSM_NO;
+        } else if (!strcasecmp(val,"loose")) {
+            ifp->checksum=CKSM_LOOSE;
+        } else if (!strcasecmp(val,"add")) {
+            ifp->checksum=CKSM_ADD;
+        } else if (!strcasecmp(val,"addonly")) {
+            ifp->checksum=CKSM_ADDONLY;
         } else
             return(-2);
     } else if (!strcmp(var,"timestamp")) {
@@ -413,11 +422,18 @@ int add_common_opt(char *var, char *val,iface_t *ifp)
         } else
             return(-2);
     } else if (!strcasecmp(var,"name")) {
+        free(ifp->name);
         if ((ifp->name=(char *)malloc(strlen(val)+1)) == NULL)
             return(-1);
         for (ptr=ifp->name;*val;)
                 *ptr++= *val++;
         *ptr='\0';
+    } else if (!strcasecmp(var,"heartbeat")) {
+        long tlong;
+        errno = 0;
+        if ((ifp->heartbeat=tlong=strtol(val,NULL,0)) == 0 || (errno) || tlong != ifp->heartbeat) {
+            return(-2);
+        }
     } else
         return(1);
 
@@ -436,6 +452,16 @@ void free_options(struct kopts *options)
     }
 }
 
+/* Free an interface which failed configuration */
+static void free_iface_config(iface_t *ifp)
+{
+    free_options(ifp->options);
+    free(ifp->name);
+    free_filter(ifp->ifilter);
+    free_filter(ifp->ofilter);
+    free(ifp);
+}
+
 iface_t *get_config(FILE *fp, unsigned int *line, enum itype type)
 {
     char *var,*val;
@@ -449,7 +475,7 @@ iface_t *get_config(FILE *fp, unsigned int *line, enum itype type)
     }
     memset((void *) ifp,0,sizeof(iface_t));
     ifp->direction = BOTH;
-    ifp->checksum=-1;
+    ifp->checksum=CKSM_UNDEF;
     ifp->strict=-1;
     ifp->type=type;
 
@@ -474,8 +500,7 @@ iface_t *get_config(FILE *fp, unsigned int *line, enum itype type)
         }
         opt=&(*opt)->next;
     }
-    free_options(ifp->options);
-    free(ifp);
+    free_iface_config(ifp);
     return(NULL);
 }
 
@@ -489,8 +514,8 @@ iface_t *parse_file(char *fname)
     struct if_engine *ifg;
 
     if ((fp = fopen(fname,"r")) == NULL) {
-        fprintf(stderr,"Failed to open config file %s: %s\n",fname,
-            strerror(errno));
+        fprintf(stderr,catgets(cat,7,2,"Failed to open config file %s: %s\n"),
+                fname,strerror(errno));
         exit(1);
     }
     
@@ -503,13 +528,15 @@ iface_t *parse_file(char *fname)
             }
             return(list);
         } else if (type == GLOBAL && list && list->type == GLOBAL) {
-            fprintf(stderr,"Error: duplicate global section in config file line %d\n",line);
+            fprintf(stderr,catgets(cat,7,3,
+                    "Error: duplicate global section in config file line %d\n"),
+                    line);
             exit(1);
         }
 
         if ((ifp = get_config(fp,&line,type)) == NULL) {
             if (line == 0) {
-                perror("Error creating interface");
+                perror(catgets(cat,7,4,"Error creating interface"));
                 exit(1);
             } else {
                 lineerror(line);
@@ -520,13 +547,13 @@ iface_t *parse_file(char *fname)
             if ((ifg = (struct if_engine *)malloc(sizeof(struct if_engine)))
                     == NULL) {
                 free(ifp);
-                perror("Error creating interface");
+                perror(catgets(cat,7,4,"Error creating interface"));
                 exit(1);
             }
             ifg->flags=0;
             ifg->logto=LOG_DAEMON;
             ifp->info = (void *)ifg;
-            if (ifp->checksum <0)
+            if (ifp->checksum == CKSM_UNDEF)
                 ifp->checksum = 0;
 
             ifp->next=list;
@@ -540,7 +567,7 @@ iface_t *parse_file(char *fname)
     }
     if (line)
         lineerror(line);
-    perror("Error parsing config file");
+    perror(catgets(cat,7,5,"Error parsing config file"));
     exit(1);
 }
 
@@ -558,7 +585,7 @@ iface_t *parse_arg(char *arg)
     memset((void *) ifp,0,sizeof(iface_t));
 
     ifp->direction = BOTH;
-    ifp->checksum=-1;
+    ifp->checksum=CKSM_UNDEF;
     ifp->strict=-1;
 
     for(ptr=arg;*ptr && *ptr != ':';ptr++);
@@ -577,16 +604,8 @@ iface_t *parse_arg(char *arg)
         ifp->type = TCP;
     else if (!strcasecmp(arg,"udp"))
         ifp->type = UDP;
-    else if (!strcasecmp(arg,"broadcast"))
-        ifp->type = BCAST;
-    else if (!strcasecmp(arg,"bcast"))
-        ifp->type = BCAST;
     else if (!strcasecmp(arg,"pty"))
         ifp->type = PTY;
-    else if (!strcasecmp(arg,"multicast"))
-        ifp->type = MCAST;
-    else if (!strcasecmp(arg,"mcast"))
-        ifp->type = MCAST;
 /*
     else if (!strcasecmp(arg,"seatalk"))
         ifp->type = ST;
@@ -594,7 +613,7 @@ iface_t *parse_arg(char *arg)
     else if (!strcasecmp(arg,"gofree"))
         ifp->type = GOFREE;
     else {
-        fprintf(stderr,"Unrecognised interface type %s\n",arg);
+        fprintf(stderr,catgets(cat,7,6,"Unrecognised interface type %s\n"),arg);
         free(ifp);
         return(NULL);
     }
@@ -640,8 +659,7 @@ iface_t *parse_arg(char *arg)
     if (done)
         return(ifp);
 
-    free_options(ifp->options);
-    free(ifp);
+    free_iface_config(ifp);
     return(NULL);
 }
 
@@ -652,14 +670,14 @@ int cmdlineopt(struct kopts **options, char *arg)
 
     for (val=arg;*val && *val != '=';val++);
     if (*val != '=') {
-        logerr(0,"Badly formatted option %s\n",arg);
+        logerr(0,catgets(cat,7,7,"Badly formatted option %s\n"),arg);
         return(-1);
     }
 
     for(*val++ = '\0',ptr=val;*ptr;ptr++);
 
     if ((optr=add_option(arg,val)) == NULL) {
-        logerr(errno,"Failed to add option");
+        logerr(errno,catgets(cat,7,8,"Failed to add option"));
         return(-1);
     }
 
@@ -667,3 +685,150 @@ int cmdlineopt(struct kopts **options, char *arg)
     *options=optr;
     return(0);
 } 
+
+/*
+ * Parse a preamble string, interpreting C-style escapes
+ * Args: option value
+ * Returns: pointer to new preamble structure or NULL on error
+ */
+struct preamble *parse_preamble(const char * val)
+{
+    const unsigned char *optr = (unsigned char *) val;
+    unsigned char *ptr;
+    unsigned char prebuf[MAXPREAMBLE];
+    int count,tval,i;
+    struct preamble *preamble;
+
+    for (count=0,ptr=prebuf;*optr && count < MAXPREAMBLE;count++,optr++) {
+        if (*optr == '\\') {
+            switch (*(++optr)) {
+            case 'a':
+                *ptr++ = '\a';
+                break;
+            case 'b':
+                *ptr++ = '\b';
+                break;
+            case 'f':
+                *ptr++ = '\f';
+                break;
+            case 'n':
+                *ptr++ = '\n';
+                break;
+            case 'r':
+                *ptr++ = '\r';
+                break;
+            case 't':
+                *ptr++ ='\t';
+                break;
+            case 'v':
+                *ptr++ = '\v';
+                break;
+            case '\'':
+                *ptr++ =  '\'';
+                break;
+            case '\"':
+                *ptr++ =  '\"';
+                break;
+            case '?':
+                *ptr++ =  '?';
+                break;
+            case 'x':
+                for (i=0,tval=0;i<2;i++) {
+                    if (*++optr == '\0')
+                        return(NULL);
+                    tval<<=4;
+                    if (*optr >= '0' && *optr <= '9')
+                        tval += *optr - '0';
+                    else if (*optr >= 'a' && *optr <= 'f')
+                        tval += (*optr - 'a' + 10);
+                    else if (*optr >= 'A' && *optr <= 'F')
+                        tval += (*optr - 'A' + 10);
+                    else
+                        return(NULL);
+                }
+                *ptr++=(unsigned char) tval;
+                break;
+            case '\0':
+                return(NULL);
+            default:
+                for (i=0,tval=0;i<3;i++) {
+                    if (i) {
+                        ++optr;
+                        tval <<=3;
+                    }
+                    if (*optr >= '0' && *optr <= '7')
+                        tval += (*optr - '0');
+                    else if (i == 0) {
+                        *ptr++ = *optr;
+                        break;
+                    } else
+                        return(NULL);
+                }
+                if (i == 3) {
+                    if (tval < 256)
+                        *ptr++ = (unsigned char) tval;
+                    else
+                        return(NULL);
+                }
+                break;
+            }
+        } else
+            *ptr++=*optr;
+    }
+    if (count == MAXPREAMBLE) {
+        logerr(0,catgets(cat,7,9,
+                "Specified preamble is too long: Max %d chars"),MAXPREAMBLE);
+        return(NULL);
+    }
+
+    if ((preamble = (struct preamble *)
+            malloc(sizeof(struct preamble))) == NULL) {
+        logerr(errno,catgets(cat,7,10,
+                "Failed to allocate memory for preamble"));
+        return(NULL);
+    }
+    if ((preamble->string=(unsigned char *) malloc(count)) == NULL) {
+        logerr(errno,catgets(cat,7,11,
+                "Failed to allocate memory for preamble string"));
+        free(preamble);
+        return(NULL);
+    }
+    memcpy(preamble->string,prebuf,count);
+    preamble->len=(size_t) count;
+    return(preamble);
+}
+
+/*
+ * Write a preamble string to a file descriptor
+ * Args: file descriptor, pointer to preamble structure
+ * Returns: 0 on success, -1 on error
+ */
+int do_preamble(int fd, struct preamble *preamble)
+{
+    unsigned char *ptr;
+    size_t towrite;
+    ssize_t n;
+
+    if (preamble == NULL)
+        return(-1);
+
+    for (ptr=preamble->string,towrite=preamble->len;towrite;
+            ptr+=n,towrite-=n) {
+        if ((n=write(fd,ptr,towrite)) < 0) {
+            if (errno == EINTR) {
+                n=0;
+                continue;
+            }
+            return(-1);
+        }
+    }
+    return(0);
+}
+
+void free_preamble(struct preamble *preamble)
+{
+    if (preamble) {
+        free(preamble->string);
+        free(preamble);
+    }
+}

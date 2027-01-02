@@ -1,6 +1,6 @@
 /* gofree.c
  * This file is part of kplex
- * Copyright Keith Young 2013-2016
+ * Copyright Keith Young 2013-2019
  *  For copying information see the file COPYING distributed with this softwar`
  */
 
@@ -47,49 +47,57 @@ void cleanup_gofree(iface_t *ifa)
 
     if (setsockopt(ifg->fd,IPPROTO_IP,IP_DROP_MEMBERSHIP,&ifg->ipmr,
             sizeof(struct ip_mreq)) < 0)
-        logerr(errno,"IP_DROP_MEMBERSHIP failed");
+        logerr(errno,catgets(cat,5,1,"IP_DROP_MEMBERSHIP failed"));
 
     close(ifg->fd);
 }
 
 /* Create a new TCP connection to a gofree MFD and a thread to handle it
- * Args: pointer to thread id (to be filled in), pointer to mfd structure and
- *     pointer to the gofree interface spawning this connection
- * Returns: pointer to the new tcp interface structure on success, NULL on
- *     failure
- * Side Effects: pthread_t pointed to by tid is filled in with new thread's id
+ * Args: pointer to mfd structure and pointer to the gofree interface spawning
+ *     this connection
+ * Returns: id of the new tcp interface on success, 0 on failure
  */
-iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
+unsigned long new_gofree_conn(struct gofree_mfd *mfd, iface_t *ifa)
 {
     iface_t *newifa;
     struct if_tcp *newift;
+    unsigned long id;
+    pthread_t tid;
     int err;
-    sigset_t set,saved;
+    int oldstate;
     char addrbuf[INET_ADDRSTRLEN];   /* for debug info */
 
     if ((newifa = malloc(sizeof(iface_t))) == NULL)
-        return(NULL);
+        return(0);
     memset(newifa,0,sizeof(iface_t));
 
     if ((newift = (struct if_tcp *) malloc(sizeof(struct if_tcp))) == NULL) {
         free(newifa);
-        return(NULL);
+        return(0);
+    }
+
+    if ((newifa->name = strdup(ifa->name)) == NULL) {
+        free(newift);
+        free(newifa);
+        return(0);
     }
 
     if (((newift->fd=socket(PF_INET,SOCK_STREAM,0)) < 0) || \
             (connect(newift->fd,(struct sockaddr *)&mfd->addr,sizeof(struct sockaddr)) != 0)) {
-        /* Save errno so it isn't set to 0 by free */
+        /* Save errno so it isn't changed by close or free */
         err=errno;
+        if (newift->fd >= 0)
+            close(newift->fd);
         free(newift);
+        free(newifa->name);
         free(newifa);
         errno=err;
-        return(NULL);
+        return(0);
     }
     newift->shared=NULL;
-    newifa->id=ifa->id+(newift->fd&IDMINORMASK);
+    id=newifa->id=ifa->id+(newift->fd&IDMINORMASK);
     newifa->direction=IN;
     newifa->type=TCP;
-    newifa->name=ifa->name;
     newifa->info=newift;
     newifa->cleanup=cleanup_tcp;
     newifa->write=write_tcp;
@@ -100,22 +108,35 @@ iface_t *new_gofree_conn(pthread_t *tid, struct gofree_mfd *mfd, iface_t *ifa)
     newifa->ifilter=addfilter(ifa->ifilter);
     /* Copying ofilter is unnecessary as gofree is input only */
     newifa->checksum=ifa->checksum;
+    newifa->strict=ifa->strict;
+    /* Other flags would make read_tcp() try to reconnect */
+    newifa->flags=ifa->flags&F_NOCR;
     newifa->q=ifa->lists->engine->q;
-    /* disable SIGUSR1 before launching new thread to avoid it being killed
-     * while holding a mutex */
-    sigemptyset(&set);
-    sigaddset(&set, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &set, &saved);
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&oldstate);
     link_to_initialized(newifa);
-    pthread_create(tid,NULL,(void *)start_interface,(void *) newifa);
+    pthread_create(&tid,NULL,(void *)start_interface,(void *) newifa);
+    restore_cancel(oldstate);
+    DEBUG(3,catgets(cat,5,2,"%s: connected to MFD at %s port %d"),ifa->name,
+            inet_ntop(AF_INET,(const void *)&mfd->addr.sin_addr,
+            addrbuf,INET_ADDRSTRLEN),ntohs(mfd->addr.sin_port));
 
-    /* reset sig mask and re-enable SIGUSR1 */
-    pthread_sigmask(SIG_SETMASK,&saved,NULL);
-    DEBUG(3,"%s: connected to MFD %s at %s port %s",ifa->name,mfd->name,
-            inet_ntop(AF_INET,(const void *)&mfd->addr.sin_addr,addrbuf,
-            INET_ADDRSTRLEN),ntohs(mfd->addr.sin_port));
+    return(id);
+}
 
-    return(newifa);
+/* Find a gofree connection by id. io_mutex must be held
+ * The reaper joins its thread, so it is found by id rather than tid
+ */
+static iface_t *find_gofree_conn(iface_t *ifa, unsigned long id)
+{
+    iface_t *ptr;
+
+    for (ptr=ifa->lists->initialized;ptr;ptr=ptr->next)
+        if (ptr->id == id)
+            return(ptr);
+    for (ptr=ifa->lists->inputs;ptr;ptr=ptr->next)
+        if (ptr->id == id)
+            return(ptr);
+    return(NULL);
 }
 
 /* Actually we don't do any dup-ing: gofree is one-way */
@@ -289,6 +310,9 @@ int parse_json(struct gofree_mfd *mfd, char *buf, size_t len)
     char *ptr,*key,*val,*eval,*elem;
     int gotaddr=0,gotport=0,thisservice;
 
+    if (len == 0)
+        return(-1);
+
     /* This *should* be the terminating '}' or subsequent whitespace */
     buf[len-1]='\0';
 
@@ -320,6 +344,7 @@ int parse_json(struct gofree_mfd *mfd, char *buf, size_t len)
                 return(-1);
             while ((elem = get_next_json_elem(&val)) != NULL) {
                 thisservice=0;
+                mfd->addr.sin_port=0;
                 for (;;) {
                     if ((key = next_json_key(&elem)) == NULL)
                         break;
@@ -354,8 +379,8 @@ void gofree_server (iface_t *ifa)
     struct if_gofree *ifg=(struct if_gofree *)ifa->info;
     char msgbuf[RECVBUFSZ];
     struct gofree_mfd currmfd,newmfd;
-    pthread_t tid;
-    int isConnected=0;
+    iface_t *conn;
+    unsigned long connid=0;
     int newconn;
     ssize_t len;
     struct sockaddr sa;
@@ -370,13 +395,13 @@ void gofree_server (iface_t *ifa)
     while (ifa->direction != NONE) {
         sl=sizeof(struct sockaddr);
         if ((len=recvfrom(ifg->fd,msgbuf,RECVBUFSZ,0,&sa,&sl)) < 0) {
-            logerr(errno,"Receive failed");
+            logerr(errno,catgets(cat,5,3,"Receive failed"));
             break;
         }
         if (parse_json(&newmfd,msgbuf,len) != 0)
             continue;
 
-        if (isConnected != 0) {
+        if (connid != 0) {
             newconn=0;
 
             if ((newmfd.addr.sin_addr.s_addr != currmfd.addr.sin_addr.s_addr) ||
@@ -385,35 +410,49 @@ void gofree_server (iface_t *ifa)
                     newconn=1;
                 }
             }
-            if (!newconn) {
-                if (pthread_kill(tid,0) == 0)
-                    /* Connection thread is still running */
-                    continue;
-            } else {
+            pthread_mutex_lock(&ifa->lists->io_mutex);
+            if ((conn=find_gofree_conn(ifa,connid)) && newconn) {
                 /* Connected but new connection required */
-                pthread_kill(tid,SIGUSR1);
-                pthread_join(tid,NULL);
+                if (conn->tid)
+                    pthread_cancel(conn->tid);
+                else
+                    conn->direction=NONE;
             }
+            pthread_mutex_unlock(&ifa->lists->io_mutex);
+            if (conn && !newconn)
+                /* Connection is still running */
+                continue;
         }
         /* create new tcp connection */
         newmfd.addr.sin_family=AF_INET;
-        isConnected = (new_gofree_conn(&tid,&newmfd,ifa) == NULL)?0:1;
+        connid = new_gofree_conn(&newmfd,ifa);
         memcpy(&currmfd,&newmfd,sizeof(struct gofree_mfd));
     }
+}
+
+static iface_t *init_gofree_failed(struct if_gofree *ifg, struct ifaddrs *ifap)
+{
+    if (ifap)
+        freeifaddrs(ifap);
+    if (ifg->fd >= 0)
+        close(ifg->fd);
+    free(ifg);
+    return(NULL);
 }
 
 iface_t *init_gofree(iface_t *ifa)
 {
     struct if_gofree *ifg;
     char *ifname=NULL;
-    struct ifaddrs *ifap,*ifp;
+    struct ifaddrs *ifap=NULL,*ifp;
     struct sockaddr_in maddr;
     int ifindex,iffound=0;
     int on=1;
     struct kopts *opt;
 
     if (ifa->direction == OUT) {
-        logerr(0,"gofree interfaces must be \"in\" (the default) only");
+        logerr(0,catgets(cat,5,4,
+                "gofree interfaces must be \"in\" (the default) only"));
         return(NULL);
     }
 
@@ -421,43 +460,46 @@ iface_t *init_gofree(iface_t *ifa)
         ifa->direction=IN;
 
     if ((ifg = malloc(sizeof(struct if_gofree))) == NULL) {
-        logerr(errno,"Could not allocate memory");
+        logerr(errno,catgets(cat,5,5,"Could not allocate memory"));
         return(NULL);
     }
+    ifg->fd=-1;
 
     for(opt=ifa->options;opt;opt=opt->next) {
         if (!strcasecmp(opt->var,"device")) {
             ifname=opt->val;
         } else  {
-            logerr(0,"unknown interface option %s\n",opt->var);
-            return(NULL);
+            logerr(0,catgets(cat,5,6,"unknown interface option %s\n"),opt->var);
+            return(init_gofree_failed(ifg,ifap));
         }
     }
 
     if (ifname) {
         if (getifaddrs(&ifap) < 0) {
-                logerr(errno,"Error getting interface info");
-                return(NULL);
+                logerr(errno,catgets(cat,5,7,"Error getting interface info"));
+                return(init_gofree_failed(ifg,NULL));
         }
         for (ifp=ifap;ifp;ifp=ifp->ifa_next) {
             if (ifname && strcmp(ifname,ifp->ifa_name))
                 continue;
             iffound++;
-            if (ifp->ifa_addr->sa_family == AF_INET)
+            if (ifp->ifa_addr && ifp->ifa_addr->sa_family == AF_INET)
                 break;
         }
 
         if (!ifp) {
             if (iffound)
-                logerr(0,"Interface %s has no suitable local address",ifname);
+                logerr(0,catgets(cat,5,8,
+                        "Interface %s has no suitable local address"),ifname);
             else if (ifname)
-                logerr(0,"No interface %s found",ifname);
-            return(NULL);
+                logerr(0,catgets(cat,5,9,"No interface %s found"),ifname);
+            return(init_gofree_failed(ifg,ifap));
         }
 
         if ((ifindex=if_nametoindex(ifname)) == 0) {
-            logerr(0,"Can't determine interface index for %s",ifname);
-            return(NULL);
+            logerr(0,catgets(cat,5,10,"Can't determine interface index for %s"),
+                    ifname);
+            return(init_gofree_failed(ifg,ifap));
         }
 
         memcpy(&ifg->ipmr.imr_interface,
@@ -465,18 +507,19 @@ iface_t *init_gofree(iface_t *ifa)
                 sizeof(struct in_addr));
 
         freeifaddrs(ifap);
+        ifap=NULL;
     } else {
         ifg->ipmr.imr_interface.s_addr=INADDR_ANY;
     }
 
     if ((ifg->fd = socket(PF_INET,SOCK_DGRAM,0)) < 0) {
-        logerr(errno,"Could not create UDP socket");
-        return(NULL);
+        logerr(errno,catgets(cat,5,11,"Could not create UDP socket"));
+        return(init_gofree_failed(ifg,NULL));
      }
         
     if (setsockopt(ifg->fd,SOL_SOCKET,SO_REUSEADDR,&on,sizeof(on)) < 0) {
-        logerr(errno,"Failed to set SO_REUSEADDR");
-        return(NULL);
+        logerr(errno,catgets(cat,5,12,"Failed to set SO_REUSEADDR"));
+        return(init_gofree_failed(ifg,NULL));
     }
 
     maddr.sin_family=AF_INET;
@@ -487,22 +530,25 @@ iface_t *init_gofree(iface_t *ifa)
 
     if (setsockopt(ifg->fd,IPPROTO_IP,IP_ADD_MEMBERSHIP,&ifg->ipmr,
             sizeof(struct ip_mreq)) < 0) {
-        logerr(errno,"Failed to join multicast group %s",GOFREE_GROUP);
-        return(NULL);
+        logerr(errno,catgets(cat,5,13,"Failed to join multicast group %s"),
+                GOFREE_GROUP);
+        return(init_gofree_failed(ifg,NULL));
     }
 
     if (bind(ifg->fd,(struct sockaddr *)&maddr,sizeof(struct sockaddr_in)) < 0) {
-        logerr(errno,"Bind failed");
-        return(NULL);
+        logerr(errno,catgets(cat,5,14,"Bind failed"));
+        return(init_gofree_failed(ifg,NULL));
     }
 
-    DEBUG(3,"%s listening on %s for gofree to %s port %d",ifa->name,(ifname)?
-            ifname:"default",GOFREE_GROUP,GOFREE_PORT);
+    DEBUG(3,catgets(cat,5,15,"%s listening on %s for gofree to %s port %d"),
+            ifa->name,(ifname)?ifname:catgets(cat,5,16,"default"),GOFREE_GROUP,
+            GOFREE_PORT);
 
     ifa->cleanup=cleanup_gofree;
     ifa->info=(void *) ifg;
     ifa->write=gofree_server;
     ifa->read=gofree_server;
     free_options(ifa->options);
+    ifa->options=NULL;
     return(ifa);
 }
