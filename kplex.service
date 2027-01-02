@@ -1,13 +1,13 @@
 [Unit]
-Description = NMEA 0183 Multiplexer
-Documentation = http://www.stripydog.com/kplex/configuration.html
-After=syslog.target network.target audit.service
+Description=NMEA 0183 multiplexer
+Documentation=man:kplex(1) http://www.stripydog.com/kplex/configuration.html
+Wants=network-online.target
+After=network-online.target
 
 [Service]
-Type=forking
-PIDFile=/var/run/kplex.pid
-ExecStart=/usr/local/bin/kplex -p /var/run/kplex.pid -o mode=background
-KillMode=process
+ExecStart=/usr/local/bin/kplex -f /etc/kplex.conf -o mode=foreground
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

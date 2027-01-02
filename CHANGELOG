@@ -5,6 +5,7 @@ v2.0:
 * Expanded checksumming options
 * Re-lookup up tcp server address on each reconnection
 * Prevent bi-directional udp broadcast interfaces re-reading transmitted data
+* kplex.service runs kplex in the foreground and restarts it if it exits
 * BREAKING: Removed the deprecated broadcast, bcast, multicast and mcast
   interface types. Use udp instead (group= is accepted as a synonym for address=)
 * BREAKING: OS X no longer reads ~/Library/Preferences/kplex.ini or
