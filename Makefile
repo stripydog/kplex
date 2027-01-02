@@ -4,8 +4,6 @@ ifneq ("$(wildcard .git)","")
 CFLAGS?=-g -Wall
 VERSION := $(shell git describe --dirty --tags | sed 's/^v//')
 CURR_VERSION := $(shell sed 's/^\#define VERSION "\(.*\)"$$/\1/' version.h 2>/dev/null)
-else
-BASE_VERSION := $(shell cat base_version)
 endif
 ifeq ($(OS),Linux)
 MANDIR?=$(PREFIX)/share/man
@@ -56,7 +54,7 @@ kplex.o: kplex.c kplex_mods.h version.h
 	$(CC) $(CFLAGS) -c -DSHAREDIR=\"$(SHAREDIR)\" kplex.c
 
 version.h:
-	@echo '#define VERSION "'$(BASE_VERSION)'"' > version.h
+	@echo '#define VERSION "'`cat base_version`'"' > version.h
 
 # glibc's gencat decodes the UTF-8 catalogues using the locale
 %.cat: msg/%
