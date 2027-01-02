@@ -1,11 +1,4 @@
 v2.0:
-* i8n
-* Added filenamex option for file interfaces
-* Added heartbeat option
-* Expanded checksumming options
-* Re-lookup up tcp server address on each reconnection
-* Prevent bi-directional udp broadcast interfaces re-reading transmitted data
-* kplex.service runs kplex in the foreground and restarts it if it exits
 * BREAKING: Removed the deprecated broadcast, bcast, multicast and mcast
   interface types. Use udp instead (group= is accepted as a synonym for address=)
 * BREAKING: OS X no longer reads ~/Library/Preferences/kplex.ini or
@@ -13,6 +6,35 @@ v2.0:
 * BREAKING: "make install" now installs into /usr/local on Linux. Remove an
   older version with "make PREFIX=/usr uninstall", or keep using /usr by
   building and installing with PREFIX=/usr
+* Added translated messages: Catalan, Dutch, French, German and Spanish. Build
+  with LANGS=all to include them
+* Added filenamex option for file interfaces
+* Added heartbeat option
+* Added preamble option for serial and slave mode pty interfaces
+* Added support for 921600 baud
+* Expanded checksumming options: strict, loose, add and addonly
+* Count sentences dropped from full queues and report them at debug level 1.
+  Added dropinterval option to set how often
+* Added Dockerfile and docker-compose.yml
+* kplex.service runs kplex in the foreground and restarts it if it exits
+* Look up tcp server address again on each reconnection
+* Each tcp server connection has its own rate limit for LIMIT filter rules
+* GoFree connections use the strict option, and default to strict=yes
+* Sentences with fewer than 5 characters after the "$" or "!", or with a
+  misplaced "*", are discarded even without checksumming
+* Invalid filter rules, and serial interfaces without a filename, are rejected
+* Fatal startup errors always exit with status 1. Some exited with status 0
+* graceperiod=0 is accepted, and exits without waiting
+* Prevent bi-directional udp broadcast interfaces re-reading transmitted data
+* Fixed device= being ignored by multicast outputs
+* Fixed quoted values and trailing white space in configuration files
+* Fixed logto=local0 to local7
+* Fixed flow control settings on serial lines
+* Fixed hangs and lost signals on shutdown
+* Fixed file descriptor leaks when tcp clients and FIFOs reconnect
+* Fixed lines containing only a TAG block causing corrupt output
+* Fixed buffer overflows in TAG block, AIS coalescing and GoFree processing
+* Many other bug fixes, including crashes and memory leaks
 
 v1.4: January 6th 2019
 * Fixed crash with checksumming enabled
