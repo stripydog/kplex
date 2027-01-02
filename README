@@ -13,7 +13,7 @@ Installation From Source
 ------------------------
 You've got this far so you've unpacked it.  So "make" should be the obvious
 next step.  If you're using FreeBSD or some other system where GNU make is not
-default, you make have to type "gmake" instead.  There's only one executable
+default, you may have to type "gmake" instead.  There's only one executable
 ("kplex").
 
 "make install" will install kplex under /usr/local, with the kplex executable in
@@ -24,7 +24,7 @@ make PREFIX=/usr install
 Run "make clean" first if you have already built kplex with a different PREFIX.
 To change only where the executable goes, set BINDIR. ie to install to
 /usr/sw/bin use:
-make -D BINDIR=/usr/sw/bin install
+make BINDIR=/usr/sw/bin install
 alternatively if using sh/ksh/bash:
 BINDIR=/usr/sw/bin make install
 
@@ -162,10 +162,10 @@ If this option is specified and kplex finds that <pidfile> is locked by another
 process it will print a warning and exit.
 
 <option> is an option specifier for the form:
-    <varable>=<value>
+    <variable>=<value>
 These correspond to configuration options which may otherwise be specified in
 "global" section of the configuration file (discussed in the "Configuration
-File" secction below).  Command line configuration options always override
+File" section below).  Command line configuration options always override
 options given in the configuration file.
 
 <interface> is an interface specifier which takes the form:
@@ -184,12 +184,12 @@ where:
             specifying an output, or "both" specifying a bi-directional
             interface. Not all directions are applicable to all interface types.
             The default is "both" if an interface type permits bi-directional
-            commnuication. It is more efficient to specify "in" or "out" if that
+            communication. It is more efficient to specify "in" or "out" if that
             is all an interface needs to do.
         "qsize": Size of the interface's output queue. Not used for input only
             interfaces.  Defaults should be fine. This should only need to be
             increased from default in the case of a bursty high-speed input
-            feeding a slow ouput.  When the queue is full the oldest sentence
+            feeding a slow output.  When the queue is full the oldest sentence
             is dropped.  With debug level 1 or higher, kplex logs the number of
             sentences dropped at most once every "dropinterval" seconds (see
             global options), and the total when the interface exits.  With
@@ -270,7 +270,7 @@ Serial Interfaces
 -----------------
 
 This is the traditional way of getting nmea data into your computer.  kplex
-doesn't care whether your device is connected to via a traditional serial
+doesn't care whether your device is connected via a traditional serial
 port or via a USB to serial converter so long as the device on which data are
 presented looks like a character special device and it can be configured with
 baud rate and a minimal set of other parameters. Note that you can't normally
@@ -338,10 +338,10 @@ standard input and standard output.
             <file> is either the file name to read from or write to or "-".
                 In the latter case, standard input is used for inputs, standard
                 out for outputs, and standard in and standard out for "BOTH".
-                If not specified deafults to "-".
+                If not specified defaults to "-".
             <format> is either "-", which is treated as in the "file" case
                 above, or a format string from which a filename is constructed.
-                The format string substitues variables preceded by the "%"
+                The format string substitutes variables preceded by the "%"
                 character per the strftime(3) library call.  Additionally,
                 format strings in the format %{<keyword>} are substituted for
                 the following values of <keyword>:
@@ -459,7 +459,7 @@ The exact number will be system dependent but it will certainly be "enough".
             if address is not specified, or specified as "-" a wildcard address
             will be used and the server run on all available interfaces.
             Whether this is IPv4 only or IPv4 and IPv6 will depend on system
-            configuration.  IPv6 can be forced (if your systenm supports it)
+            configuration.  IPv6 can be forced (if your system supports it)
             using a wildcard address of "0::0".  An IPv6 server can accept IPv4
             connections on a dual stacked host. You can happily ignore all
             mention of IPv6 if you want to.
@@ -470,8 +470,9 @@ The exact number will be system dependent but it will certainly be "enough".
             "nmea-0183" and if that fails the IANA assigned port for nmea-0183
             10110 is used.
             <seconds> is the number of seconds to wait before each attempt at
-            reconnecting a lost tcp connection.  The "retry" option is only
-            valid in conjunction with "persist=yes" or "persist=fromstart"
+            reconnecting a lost tcp connection (default 5).  The "retry" option
+            is only valid in conjunction with "persist=yes" or
+            "persist=fromstart"
             <preamble> is a string of characters to send after connecting to a
             remote server and before sending data, as described below.
             <timeout> is the number of seconds to wait for an output operation
@@ -509,7 +510,7 @@ The interface will shut down, but other interfaces will continue to operate.  If
 reconnect when the connection is lost.  When attempting to reconnect an outbound
 or bi-directional connection, kplex will discard all data in its queue to
 minimise the amount of potentially stale data arriving at the server.
-The delay in seconds between successive attempt at reconnection may be specified
+The delay in seconds between successive attempts at reconnection may be specified
 using the "retry" option.  "persist=yes" only tells kplex to reconnect a lost
 connection.  If the first connection attempt fails it will not be re-tried and
 initialisation of that interface will fail.  If persistent attempts to connect
@@ -549,7 +550,7 @@ keepcnt=3 (Not Mac OS X prior to 10.9)
 If "nodelay=yes" is specified or the nodelay option is not used, kplex will
 disable the nagle algorithm on an outbound tcp connection. This results in
 fractionally faster delivery of data to clients at the expense of slightly more
-network traffic and is generalyl desirable on a local area network.  Where
+network traffic and is generally desirable on a local area network.  Where
 minimising network use is a priority (such as sending data over a mobile data
 connection with a per-megabyte charge) specifying "nodelay=no" can reduce
 network traffic at the expense of a slight increase in latency.
@@ -594,7 +595,7 @@ unicast, multicast or broadcast.
             interfaces or the address to send to for outbound interfaces. If
             not specified for an input interface, kplex will receive broadcast
             and unicast traffic sent to the desired port on a given interface if
-            one is specified, or all interfaces if non is specified.  If no
+            one is specified, or all interfaces if none is specified.  If no
             address is specified for an output or bi-directional interface, a
             system interface must be specified, in which case the broadcast or
             point-to-point destination address is assumed for outbound datagrams
@@ -653,7 +654,7 @@ address=ff02::a0:200%wlan0, or with the "device" option.
 
 Generally kplex can work out whether an interface should use unicast, multicast
 or broadcast traffic from the supplied <address> so the "type" option should not
-normally be given and doing so to force an mode not consistent with the supplied
+normally be given and doing so to force a mode not consistent with the supplied
 address will result in an error.  One use for the "type" option is when
 supplying a "device" but no "address" option to an inbound interface. In this
 case the receiving interface will expect unicast traffic unless "type=broadcast"
@@ -673,8 +674,8 @@ multi-part AIS message.
 GoFree Interfaces
 -----------------
 GoFree is Navico's service discovery protocol which allows applications to
-connect to a network services without knowing details of its address.  A
-kplex gofree interfaces listens on the IPv4 multicast address (239.2.1.1) and
+connect to a network service without knowing details of its address.  A
+kplex gofree interface listens on the IPv4 multicast address (239.2.1.1) and
 port (2052) which Navico have specified for announcements of the "nmea-0183"
 service.  If not currently connected to an announced "nmea-0183" service, a
 kplex gofree interface will attempt to initiate a connection to the unicast TCP
@@ -835,7 +836,7 @@ When a filter rule "matches" a sentence, it "fires". If the rule was an "allow"
 rule (ie prepended by a "+", the sentence is allowed.  If the rule was a "deny"
 rule (ie prepended by a "-"), the sentence is dropped.  If the rule was a
 "limit" rule, the sentence is passed if and only if time in seconds since the
-last time a sentence matching this that rule was allowed to pass was equal to
+last time a sentence matching that rule was allowed to pass was equal to
 or greater than the number of seconds following the "/" in the rule
 specification.  Each connection to a tcp server has its own limit, so every
 client receives sentences at the limited rate.
@@ -859,7 +860,7 @@ character in length.  kplex can only filter on the 5 characters following the
 "$" and thus cannot precisely filter all proprietary sentences.
 Similarly kplex cannot completely filter Query sentences which consist of "$"
 followed by the two letter talker id of the requester, the two letter talker id
-of the target talker, the character "Q", a comman and the three character
+of the target talker, the character "Q", a comma and the three character
 sentence mnemonic.  Only the 5 characters after the "$" (ie requester/target
 pair) can be filtered on.
 
@@ -942,7 +943,7 @@ Example usage
 -------------
 
 Inputs from ais data on one serial port, other nmea data on a serial to usb
-interface. Output to broadcast udp and one usb to serial interface:
+interface. Output to a tcp server and one usb to serial interface:
 kplex serial:direction=in,filename=/dev/ttyS0,baud=38400 \
      serial:direction=in,filename=/dev/ttyUSB0 \
      tcp:direction=out,mode=server \
@@ -964,7 +965,7 @@ kplex serial:direction=in,filename=/dev/ttyUSB0 \
 
 Configuration File syntax
 -------------------------
-The configuration file syntax is similar to the command line sytax, but
+The configuration file syntax is similar to the command line syntax, but
 new lines are used to separate options instead of commas and the start of an
 interface specification is signalled by the interface type enclosed by square
 brackets as the only non-white space on a line. Everything that follows the
@@ -974,7 +975,7 @@ until the beginning of the next interface section or the end of the file.
 Everything after a '#' character on a line is ignored.
 
 A special "interface" type, "global", may be used to specify options not
-specific to a particular interface. "global" options currently suppotred are:
+specific to a particular interface. "global" options currently supported are:
 qsize=<qsize>
     Where:
     <qsize> is the size (in sentences) of kplex's central multiplexing queue
@@ -987,7 +988,7 @@ dropinterval=<seconds>
 mode=<mode>
     Where:
     <mode> is either "foreground" (the default) or "background", the former
-    is the default. The latter tells kplex to detach form its controlling
+    is the default. The latter tells kplex to detach from its controlling
     terminal and run as a daemon process.
 checksum=[yes|no|strict|loose|add|addonly]
     Where:
@@ -1005,7 +1006,7 @@ checksum=[yes|no|strict|loose|add|addonly]
     length.
     The default is not to calculate checksums as it is assumed that this will be
     done by end consumer applications.
-    This option may be overriden by the per-interface "checksum" option.
+    This option may be overridden by the per-interface "checksum" option.
 strict=[yes|no]
     Where:
     "strict=yes" tells kplex to require all sentences received to be correctly
@@ -1032,6 +1033,9 @@ graceperiod=<secs>
     Where <secs> is the number of seconds to wait for output to be cleanly sent
     before termination when kplex shuts down (default 3).  0 means kplex
     exits without waiting.
+debuglevel=<level>
+    Where <level> is the verbosity of debugging information, from 0 (the
+    default, none) to 9 (maximum), as for the "-d" flag.
 
 As an example, the first example from the "example usage" section above could
 be specified in a configuration file:
@@ -1072,7 +1076,7 @@ checksum=yes
 failover=GP***:0:puck:15:plotter
 
 [serial]
-filename=/dev/AMA0
+filename=/dev/ttyAMA0
 baud=9600
 direction=in
 name=puck
@@ -1133,5 +1137,5 @@ Q: I am a venture capitalist with $20m dollars to employ someone who can write
    superyacht.  May I hire you?
 A: I'll check my diary...
 
-Thanks to / Tak til / Tack til / Takk til/ Dank Aan / Merci à
+Thanks to / Tak til / Tack til / Takk til / Dank Aan / Merci à
 everyone who has provided feedback and suggestions and helped with testing
