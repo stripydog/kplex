@@ -6,8 +6,8 @@ v2.0:
 * BREAKING: "make install" now installs into /usr/local on Linux. Remove an
   older version with "make PREFIX=/usr uninstall", or keep using /usr by
   building and installing with PREFIX=/usr
-* Added translated messages: Catalan, Dutch, French, German and Spanish. Build
-  with LANGS=all to include them
+* Added translated messages: Catalan, Dutch (from John Kitz), French, German and
+  Spanish. Build with LANGS=all to include them
 * Added filenamex option for file interfaces
 * Added heartbeat option
 * Added preamble option for serial and slave mode pty interfaces
@@ -31,7 +31,7 @@ v2.0:
 * Fixed logto=local0 to local7
 * Fixed flow control settings on serial lines
 * Fixed hangs and lost signals on shutdown
-* Fixed file descriptor leaks when tcp clients and FIFOs reconnect
+* Fixed a file descriptor leak when FIFOs reconnect
 * Fixed lines containing only a TAG block causing corrupt output
 * Fixed buffer overflows in TAG block, AIS coalescing and GoFree processing
 * Many other bug fixes, including crashes and memory leaks
