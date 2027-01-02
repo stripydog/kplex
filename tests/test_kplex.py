@@ -1303,6 +1303,18 @@ class TcpReconnect(KplexTestCase):
 
         def lim():
             resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+
+        def failures():
+            with open(errpath) as f:
+                return f.read().count('accept failed')
+
+        def connect():
+            c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            c.setblocking(False)
+            c.connect_ex(('127.0.0.1', port))
+            clients.append(c)
+            time.sleep(0.05)
+
         with open(errpath, 'w') as err:
             p = subprocess.Popen([KPLEX, '-f', '-', 'file:direction=in,filename=-',
                                   'tcp:mode=server,address=127.0.0.1,port=%d' % port],
@@ -1318,14 +1330,14 @@ class TcpReconnect(KplexTestCase):
                 except OSError:
                     self.assertLess(time.time(), deadline)
                     time.sleep(0.05)
+            # Paced: connections which overflow the listen queue may be dropped
+            deadline = time.time() + TIMEOUT
+            while failures() == 0:
+                self.assertLess(time.time(), deadline)
+                connect()
             for _ in range(40):
-                c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                c.setblocking(False)
-                c.connect_ex(('127.0.0.1', port))
-                clients.append(c)
-            time.sleep(2)
-            with open(errpath) as f:
-                n = f.read().count('accept failed')
+                connect()
+            n = failures()
         finally:
             for c in clients:
                 c.close()
@@ -1337,7 +1349,6 @@ class TcpReconnect(KplexTestCase):
                 p.kill()
                 p.wait()
             p.stdin.close()
-        self.assertGreater(n, 0)
         self.assertLess(n, 6)
 
 
