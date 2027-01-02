@@ -76,6 +76,13 @@ Packages for Raspberry Pi OS (Legacy), 32-bit (all Raspberry Pi models) and
 Download the one for your system and install it with, for example:
 sudo apt install ./kplex_<version>_armhf.deb
 
+If you previously installed kplex from source, first remove that version with
+"make uninstall".  If you copied kplex.service to /etc/systemd/system, it
+overrides the one in the package, so remove it too:
+sudo systemctl disable --now kplex
+sudo rm /etc/systemd/system/kplex.service
+sudo systemctl daemon-reload
+
 The package installs a systemd unit but does not enable or start it.  The
 configuration file it installs in /etc/kplex.conf actually does nothing (all
 directives are commented out).  Read the instructions in this README file for
