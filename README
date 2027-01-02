@@ -49,7 +49,8 @@ target.  Earlier versions installed into /usr on Linux: to remove one, use
 "make PREFIX=/usr uninstall".
 
 If you want to have kplex start on boot on a system using systemd, kplex.service
-is an example unit file. It expects kplex to be installed in /usr/local/bin.
+is an example unit file. It expects kplex to be installed in /usr/local/bin and
+a configuration file in /etc/kplex.conf, and restarts kplex whenever it exits.
 Install it with:
 cp kplex.service /etc/systemd/system/
 systemctl enable --now kplex
