@@ -222,6 +222,18 @@ def free_port(kind=socket.SOCK_STREAM):
     raise RuntimeError('no free port')
 
 
+def tcp_connect(port):
+    """Connect to kplex, which may not be listening yet"""
+    deadline = time.time() + TIMEOUT
+    while True:
+        try:
+            return socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+        except OSError:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 def mcast_group():
     return '239.255.%d.%d' % (random.randint(1, 254), random.randint(1, 254))
 
@@ -1275,7 +1287,7 @@ class TcpReconnect(KplexTestCase):
             self.skipTest('no way to count open files')
         counts = []
         for _ in range(6):
-            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            c = tcp_connect(port)
             time.sleep(0.2 * SLOW)
             c.close()
             time.sleep(0.3 * SLOW)
@@ -1291,7 +1303,7 @@ class TcpReconnect(KplexTestCase):
             port = free_port(socket.SOCK_STREAM)
             src = self.endpoint('file', 'in')
             self.start(src, 'tcp:mode=server,address=127.0.0.1,port=%d' % port)
-            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            c = tcp_connect(port)
             time.sleep(0.3 * SLOW)
             c.close()
             self.finish()
@@ -1303,6 +1315,18 @@ class TcpReconnect(KplexTestCase):
 
         def lim():
             resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+
+        def failures():
+            with open(errpath) as f:
+                return f.read().count('accept failed')
+
+        def connect():
+            c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            c.setblocking(False)
+            c.connect_ex(('127.0.0.1', port))
+            clients.append(c)
+            time.sleep(0.05)
+
         with open(errpath, 'w') as err:
             p = subprocess.Popen([KPLEX, '-f', '-', 'file:direction=in,filename=-',
                                   'tcp:mode=server,address=127.0.0.1,port=%d' % port],
@@ -1310,22 +1334,15 @@ class TcpReconnect(KplexTestCase):
                                  stderr=err, preexec_fn=lim)
         clients = []
         try:
+            clients.append(tcp_connect(port))
+            # Paced: connections which overflow the listen queue may be dropped
             deadline = time.time() + TIMEOUT
-            while True:
-                try:
-                    clients.append(socket.create_connection(('127.0.0.1', port), timeout=1))
-                    break
-                except OSError:
-                    self.assertLess(time.time(), deadline)
-                    time.sleep(0.05)
+            while failures() == 0:
+                self.assertLess(time.time(), deadline)
+                connect()
             for _ in range(40):
-                c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                c.setblocking(False)
-                c.connect_ex(('127.0.0.1', port))
-                clients.append(c)
-            time.sleep(2)
-            with open(errpath) as f:
-                n = f.read().count('accept failed')
+                connect()
+            n = failures()
         finally:
             for c in clients:
                 c.close()
@@ -1337,7 +1354,6 @@ class TcpReconnect(KplexTestCase):
                 p.kill()
                 p.wait()
             p.stdin.close()
-        self.assertGreater(n, 0)
         self.assertLess(n, 6)
 
 
@@ -2367,7 +2383,7 @@ class Filters(KplexTestCase):
                    'port=%d,ofilter=~GPRMC/3600' % port)
         clients = []
         for _ in range(2):
-            c = socket.create_connection(('127.0.0.1', port), timeout=TIMEOUT)
+            c = tcp_connect(port)
             c.settimeout(0.2 * SLOW)
             self.addCleanup(c.close)
             clients.append(c)
